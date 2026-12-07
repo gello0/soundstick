@@ -1,6 +1,8 @@
+import fs from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tr } from '../i18n.js';
+import { parseWebp } from './webp.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -137,13 +139,25 @@ export async function probeMedia(filePath) {
   const formatDuration = Number(format.duration);
   const videoDuration = videoStream ? Number(videoStream.duration) : NaN;
   const audioDuration = audioStream ? Number(audioStream.duration) : NaN;
-  const duration = [formatDuration, videoDuration, audioDuration].find(
+  let duration = [formatDuration, videoDuration, audioDuration].find(
     (d) => Number.isFinite(d) && d > 0
   ) || 0;
 
   const formatName = String(format.format_name || '').toLowerCase();
   const codecName = String(videoStream?.codec_name || '').toLowerCase();
-  const nbFrames = Number(videoStream?.nb_frames || 0);
+  let nbFrames = Number(videoStream?.nb_frames || 0);
+
+  if (videoStream && (codecName === 'webp' || codecName === 'webp_anim' || formatName.includes('webp')) && (duration <= 0 || nbFrames <= 1)) {
+    try {
+      const webp = parseWebp(fs.readFileSync(filePath));
+      if (webp?.animated) {
+        if (webp.duration > 0) duration = webp.duration;
+        if (webp.frames > 0) nbFrames = webp.frames;
+      }
+    } catch {
+      // Ignore fallback errors; keep ffprobe metadata
+    }
+  }
 
   let isStaticImage = false;
   if (videoStream && !audioStream) {

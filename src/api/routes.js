@@ -15,6 +15,12 @@ import { checkFfmpeg, probeMedia } from '../media/ffmpeg.js';
 import { buildSoundSticker } from '../media/builder.js';
 import { computeWaveform } from '../media/audio.js';
 import { checkYtDlp, downloadFromYoutube, normalizeYoutubeUrl, parseTimestamp } from '../media/youtube.js';
+import { downloadTenorMedia, normalizeTenorPageUrl, searchTenor } from '../media/tenor.js';
+import {
+  downloadMyinstantsMedia,
+  normalizeMyinstantsPageUrl,
+  searchMyinstants
+} from '../media/myinstants.js';
 import { tr } from '../i18n.js';
 
 const MIME = Object.freeze({
@@ -95,6 +101,16 @@ function sendJson(res, status, data) {
     'Cache-Control': 'no-store'
   });
   res.end(body);
+}
+
+function sendImportedMedia(res, media) {
+  res.writeHead(200, {
+    'Content-Type': media.contentType,
+    'Content-Length': media.buffer.length,
+    'Cache-Control': 'no-store',
+    'X-File-Name': encodeURIComponent(media.fileName)
+  });
+  res.end(media.buffer);
 }
 
 function readBodyBuffer(req, maxBytes) {
@@ -254,7 +270,7 @@ function serveStaticFile(res, pathname) {
   fs.createReadStream(resolved).pipe(res);
 }
 
-export function createRequestHandler({ whatsapp, library }) {
+export function createRequestHandler({ whatsapp, library, tenorFetch = fetch, myinstantsFetch = fetch }) {
   const sseClients = new Set();
   let cachedFfmpeg = null;
 
@@ -498,6 +514,73 @@ export function createRequestHandler({ whatsapp, library }) {
       } finally {
         youtubeBusy = false;
       }
+      return;
+    }
+
+    // -------- Búsqueda e importación desde Tenor --------
+    if (method === 'GET' && pathname === '/api/tenor/search') {
+      const q = url.searchParams.get('q') || '';
+      const type = url.searchParams.get('type') === 'gifs' ? 'gifs' : 'stickers';
+      const limit = Number(url.searchParams.get('limit') || 40);
+      const result = await searchTenor({ query: q, type, limit, fetchImpl: tenorFetch });
+      return sendJson(res, 200, { ok: true, ...result });
+    }
+
+    if (method === 'POST' && pathname === '/api/tenor/import') {
+      const body = await readJsonBody(req);
+      let mediaUrl = typeof body.url === 'string' ? body.url.trim() : '';
+      let mediaTitle = typeof body.title === 'string' ? body.title.trim() : '';
+
+      const pageUrl = normalizeTenorPageUrl(body.pageUrl || mediaUrl);
+      if (pageUrl) {
+        const resolved = await searchTenor({ query: pageUrl, limit: 1, fetchImpl: tenorFetch });
+        const first = resolved.items[0];
+        if (!first) {
+          throw httpError(404, tr('No se encontró ningún sticker en ese enlace de Tenor.', 'No sticker was found at that Tenor link.'));
+        }
+        mediaUrl = first.importUrl;
+        if (!mediaTitle) mediaTitle = first.title;
+      }
+
+      if (!mediaUrl) {
+        throw httpError(400, tr('Falta la URL de Tenor a importar.', 'Missing Tenor URL to import.'));
+      }
+
+      const media = await downloadTenorMedia({ url: mediaUrl, title: mediaTitle, fetchImpl: tenorFetch });
+      sendImportedMedia(res, media);
+      return;
+    }
+
+    // -------- Búsqueda e importación desde Myinstants --------
+    if (method === 'GET' && pathname === '/api/myinstants/search') {
+      const q = url.searchParams.get('q') || '';
+      const limit = Number(url.searchParams.get('limit') || 30);
+      const result = await searchMyinstants({ query: q, limit, fetchImpl: myinstantsFetch });
+      return sendJson(res, 200, { ok: true, ...result });
+    }
+
+    if (method === 'POST' && pathname === '/api/myinstants/import') {
+      const body = await readJsonBody(req);
+      let soundUrl = typeof body.url === 'string' ? body.url.trim() : '';
+      let soundTitle = typeof body.title === 'string' ? body.title.trim() : '';
+
+      const pageUrl = normalizeMyinstantsPageUrl(body.pageUrl || soundUrl);
+      if (pageUrl && !soundUrl.includes('/media/sounds/')) {
+        const resolved = await searchMyinstants({ query: pageUrl, limit: 1, fetchImpl: myinstantsFetch });
+        const first = resolved.items[0];
+        if (!first) {
+          throw httpError(404, tr('No se encontró ningún sonido en ese enlace de Myinstants.', 'No sound was found at that Myinstants link.'));
+        }
+        soundUrl = first.soundUrl;
+        if (!soundTitle) soundTitle = first.name;
+      }
+
+      if (!soundUrl) {
+        throw httpError(400, tr('Falta la URL de Myinstants a importar.', 'Missing Myinstants URL to import.'));
+      }
+
+      const media = await downloadMyinstantsMedia({ url: soundUrl, title: soundTitle, fetchImpl: myinstantsFetch });
+      sendImportedMedia(res, media);
       return;
     }
 

@@ -8,6 +8,20 @@ import { runFfmpeg, probeMedia } from '../src/media/ffmpeg.js';
 import { parseWebp } from '../src/media/webp.js';
 import { buildSoundSticker } from '../src/media/builder.js';
 import { normalizeYoutubeUrl, parseTimestamp } from '../src/media/youtube.js';
+import {
+  buildTenorSearchUrl,
+  extractStoreCache,
+  normalizeTenorItem,
+  normalizeTenorMediaUrl,
+  normalizeTenorPageUrl
+} from '../src/media/tenor.js';
+import {
+  extractInstantSlug,
+  normalizeMyinstantsItem,
+  normalizeMyinstantsMediaUrl,
+  normalizeMyinstantsPageUrl,
+  parseMyinstantsHtml
+} from '../src/media/myinstants.js';
 
 test('media pipeline: video with audio -> animated 512x512 WebP + Opus 48kHz + EXIF sound-sha256', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundstick-media-'));
@@ -203,4 +217,96 @@ test('youtube: parses optional timestamps', () => {
   assert.ok(Number.isNaN(parseTimestamp('1:2:3:4')));
   assert.ok(Number.isNaN(parseTimestamp('abc')));
   assert.ok(Number.isNaN(parseTimestamp('-5')));
+});
+
+test('media probe: reads duration and frames from animated WebP', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundstick-webp-probe-'));
+  const animWebp = path.join(tmpDir, 'anim.webp');
+  try {
+    await runFfmpeg([
+      '-f', 'lavfi', '-i', 'testsrc=size=128x128:rate=10:duration=1.5',
+      '-c:v', 'libwebp_anim', '-loop', '0',
+      animWebp
+    ]);
+    const info = await probeMedia(animWebp);
+    assert.equal(info.hasVideo, true);
+    assert.equal(info.isStaticImage, false);
+    assert.ok(info.duration >= 1.2 && info.duration <= 2.0, `Expected ~1.5s duration, got ${info.duration}`);
+    assert.ok(info.video.frames >= 10, `Expected >=10 frames, got ${info.video.frames}`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('tenor: validates URLs, builds search URLs, and normalizes store-cache items', () => {
+  assert.equal(
+    normalizeTenorPageUrl('https://tenor.com/view/happy-cat-gif-12345'),
+    'https://tenor.com/view/happy-cat-gif-12345'
+  );
+  assert.equal(normalizeTenorPageUrl('https://evil.com/view/abc'), null);
+  assert.equal(normalizeTenorMediaUrl('https://media.tenor.com/abc/cat.webp'), 'https://media.tenor.com/abc/cat.webp');
+  assert.equal(normalizeTenorMediaUrl('http://media.tenor.com/abc/cat.webp'), null);
+  assert.equal(normalizeTenorMediaUrl('https://media.tenor.com.evil.com/cat.webp'), null);
+
+  assert.equal(buildTenorSearchUrl('good morning', { type: 'stickers' }), 'https://tenor.com/search/good-morning-gifs?format=stickers');
+  assert.equal(buildTenorSearchUrl('good morning', { type: 'gifs' }), 'https://tenor.com/search/good-morning-gifs');
+
+  const store = extractStoreCache(
+    '<html><script id="store-cache" type="text/x-cache">{"universal":{"search":{"k":{"results":[]}}}}</script></html>'
+  );
+  assert.ok(store?.universal?.search?.k);
+
+  const normalized = normalizeTenorItem({
+    id: '999',
+    content_description: 'Dancing Cat Sticker',
+    flags: ['sticker'],
+    itemurl: 'https://tenor.com/view/dancing-cat-999',
+    media_formats: {
+      tinywebp_transparent: { url: 'https://media.tenor.com/x/tiny.webp', dims: [120, 120], duration: 2.4, size: 12000 },
+      webp_transparent: { url: 'https://media.tenor.com/x/full.webp', dims: [400, 400], duration: 2.4, size: 84000 }
+    }
+  });
+  assert.equal(normalized.id, '999');
+  assert.equal(normalized.isSticker, true);
+  assert.equal(normalized.isStatic, false);
+  assert.equal(normalized.previewUrl, 'https://media.tenor.com/x/tiny.webp');
+  assert.equal(normalized.importUrl, 'https://media.tenor.com/x/full.webp');
+  assert.equal(normalized.fileName, 'dancing-cat-sticker.webp');
+});
+
+test('myinstants: validates URLs, extracts slugs, and parses trending HTML & API items', () => {
+  assert.equal(
+    normalizeMyinstantsPageUrl('https://www.myinstants.com/en/instant/vine-boom-sound-70972/'),
+    'https://www.myinstants.com/en/instant/vine-boom-sound-70972/'
+  );
+  assert.equal(normalizeMyinstantsPageUrl('https://evil.com/en/instant/x/'), null);
+  assert.equal(extractInstantSlug('https://www.myinstants.com/es/instant/bruh-123/'), 'bruh-123');
+  assert.equal(
+    normalizeMyinstantsMediaUrl('https://www.myinstants.com/media/sounds/vine-boom.mp3'),
+    'https://www.myinstants.com/media/sounds/vine-boom.mp3'
+  );
+  assert.equal(normalizeMyinstantsMediaUrl('https://www.myinstants.com/en/instant/vine-boom/'), null);
+  assert.equal(normalizeMyinstantsMediaUrl('https://evil.com/media/sounds/vine-boom.mp3'), null);
+
+  const item = normalizeMyinstantsItem({
+    name: 'VINE BOOM SOUND',
+    slug: 'vine-boom-sound-70972',
+    sound: 'https://www.myinstants.com/media/sounds/vine-boom.mp3',
+    color: 'FF0000'
+  });
+  assert.equal(item.color, '#ff0000');
+  assert.equal(item.fileName, 'vine-boom-sound.mp3');
+
+  const html = `
+    <div class="instant">
+      <div class="circle small-button-background" style="background-color:#33cc66;"></div>
+      <button class="small-button" onclick="play('/media/sounds/bruh.mp3', 'loader-1', 'bruh-1')"></button>
+      <a href="/en/instant/bruh-1/" class="instant-link link-secondary">Bruh &amp; Co</a>
+    </div>`;
+  const parsed = parseMyinstantsHtml(html);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].name, 'Bruh & Co');
+  assert.equal(parsed[0].slug, 'bruh-1');
+  assert.equal(parsed[0].color, '#33cc66');
+  assert.equal(parsed[0].soundUrl, 'https://www.myinstants.com/media/sounds/bruh.mp3');
 });

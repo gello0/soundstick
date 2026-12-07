@@ -31,7 +31,9 @@
     build: null,
     sending: false,
     initialized: false,
-    rec: null
+    rec: null,
+    tenor: { type: 'stickers', searching: false, importingId: null, items: [], suggestions: [] },
+    mi: { searching: false, importingSlug: null, playingSlug: null, items: [], audio: null }
   };
 
   const round1 = (v) => Math.round(Number(v) * 10) / 10;
@@ -1028,6 +1030,22 @@
       $('ytTool').open = true;
       $('ytUrl').value = text.trim();
       $('ytUrl').focus();
+      return;
+    }
+    if (TENOR_LINK.test(text.trim())) {
+      e.preventDefault();
+      $('tenorTool').open = true;
+      $('tenorQuery').value = text.trim();
+      $('tenorQuery').focus();
+      void searchTenorStickers();
+      return;
+    }
+    if (MI_LINK.test(text.trim())) {
+      e.preventDefault();
+      $('miTool').open = true;
+      $('miQuery').value = text.trim();
+      $('miQuery').focus();
+      void searchMyinstantsSounds();
     }
   });
 
@@ -1224,6 +1242,335 @@
     e.preventDefault();
     void downloadYoutube(state.mode === 'image-audio' ? 'mp3' : 'mp4');
   });
+
+  // =========================================================================
+  // Herramienta: buscar e importar stickers de Tenor
+  // =========================================================================
+  const TENOR_LINK = /^https?:\/\/(www\.)?tenor\.(com|co)\/\S+$/i;
+
+  function renderTenorSuggestions() {
+    const box = $('tenorSuggestions');
+    const chips = state.tenor.suggestions.length
+      ? state.tenor.suggestions
+      : t('tenor.defaultChips')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+    box.replaceChildren(
+      ...chips.map((label) => {
+        const btn = el('button', { type: 'button', className: 'tenor-chip', textContent: label });
+        btn.addEventListener('click', () => {
+          $('tenorQuery').value = label;
+          void searchTenorStickers();
+        });
+        return btn;
+      })
+    );
+  }
+
+  function renderTenorGrid() {
+    const grid = $('tenorGrid');
+    const items = state.tenor.items;
+    grid.classList.toggle('hidden', items.length === 0);
+    if (!items.length) {
+      grid.replaceChildren();
+      return;
+    }
+
+    grid.replaceChildren(
+      ...items.map((item) => {
+        const badgeText = item.isStatic
+          ? t('tenor.static')
+          : item.duration > 0
+            ? fmtSec(item.duration)
+            : '';
+        const btn = el(
+          'button',
+          {
+            type: 'button',
+            className: `tenor-item checkerboard${state.tenor.importingId === item.id ? ' is-loading' : ''}`,
+            role: 'listitem',
+            title: item.title,
+            'aria-label': t('tenor.importTitle', { name: item.title })
+          },
+          el('img', { src: item.previewUrl, alt: '', loading: 'lazy' }),
+          badgeText ? el('span', { className: 'tenor-badge', textContent: badgeText }) : null,
+          state.tenor.importingId === item.id
+            ? el('span', { className: 'tenor-loading-overlay' }, el('span', { className: 'spinner' }))
+            : null
+        );
+        btn.addEventListener('click', () => void importTenorSticker(item, btn));
+        return btn;
+      })
+    );
+  }
+
+  async function searchTenorStickers() {
+    if (state.tenor.searching) return;
+    const query = $('tenorQuery').value.trim();
+    const btn = $('btnTenorSearch');
+    state.tenor.searching = true;
+    hideNotice($('tenorResult'));
+    setBusy(btn, true, t('tenor.searching'));
+    try {
+      const params = new URLSearchParams({
+        q: query,
+        type: state.tenor.type,
+        limit: '36'
+      });
+      const data = await api(`/api/tenor/search?${params.toString()}`);
+      state.tenor.items = Array.isArray(data.items) ? data.items : [];
+      state.tenor.suggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
+      renderTenorSuggestions();
+      renderTenorGrid();
+      if (!state.tenor.items.length) {
+        showNotice($('tenorResult'), { type: 'warn', text: t('tenor.empty', { q: query || 'Tenor' }) });
+      }
+    } catch (err) {
+      showNotice($('tenorResult'), { type: 'error', text: err.message });
+    } finally {
+      state.tenor.searching = false;
+      setBusy(btn, false);
+    }
+  }
+
+  async function importTenorSticker(item, cardEl) {
+    if (state.tenor.importingId) return;
+    state.tenor.importingId = item.id;
+    cardEl?.classList.add('is-loading');
+    cardEl?.appendChild(el('span', { className: 'tenor-loading-overlay' }, el('span', { className: 'spinner' })));
+    showNotice($('tenorResult'), { type: 'ok', text: t('tenor.importing') });
+
+    try {
+      const res = await fetch('/api/tenor/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: item.importUrl, title: item.title })
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || t('http.error', { status: res.status }));
+      }
+      const blob = await res.blob();
+      const name = decodeURIComponent(res.headers.get('X-File-Name') || item.fileName || 'tenor-sticker.webp');
+      const file = new File([blob], name, { type: blob.type || item.mimeType || 'image/webp' });
+
+      if (item.isStatic) {
+        if (state.mode !== 'image-audio') setMode('image-audio');
+      } else if (state.mode !== 'anim-audio') {
+        setMode('anim-audio');
+      }
+
+      void loadVisual(file);
+      if (state.titleAuto && item.title) {
+        $('stickerTitle').value = item.title.slice(0, 60);
+      }
+      showNotice($('tenorResult'), { type: 'ok', text: t('tenor.done', { name: item.title }) });
+    } catch (err) {
+      showNotice($('tenorResult'), { type: 'error', text: err.message });
+    } finally {
+      state.tenor.importingId = null;
+      renderTenorGrid();
+    }
+  }
+
+  $('btnTenorSearch').addEventListener('click', () => void searchTenorStickers());
+  $('tenorQuery').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    void searchTenorStickers();
+  });
+  $('tenorTypeSeg').querySelectorAll('button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextType = btn.dataset.value === 'gifs' ? 'gifs' : 'stickers';
+      if (state.tenor.type === nextType) return;
+      state.tenor.type = nextType;
+      $('tenorTypeSeg').querySelectorAll('button').forEach((b) => {
+        const on = b.dataset.value === nextType;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-checked', String(on));
+      });
+      if ($('tenorTool').open) void searchTenorStickers();
+    });
+  });
+  $('tenorTool').addEventListener('toggle', () => {
+    if ($('tenorTool').open && !state.tenor.items.length && !state.tenor.searching) {
+      void searchTenorStickers();
+    }
+  });
+  renderTenorSuggestions();
+
+  // =========================================================================
+  // Herramienta: buscar e importar sonidos de Myinstants
+  // =========================================================================
+  const MI_LINK = /^https?:\/\/(www\.)?myinstants\.com\/\S+$/i;
+
+  function stopMiPreview() {
+    if (state.mi.audio) {
+      state.mi.audio.pause();
+      state.mi.audio.removeAttribute('src');
+      state.mi.audio = null;
+    }
+    if (state.mi.playingSlug !== null) {
+      state.mi.playingSlug = null;
+      renderMiGrid();
+    }
+  }
+
+  function toggleMiPreview(item) {
+    if (state.mi.playingSlug === item.slug) {
+      stopMiPreview();
+      return;
+    }
+    stopMiPreview();
+    const audio = new Audio(item.soundUrl);
+    audio.referrerPolicy = 'no-referrer';
+    state.mi.audio = audio;
+    state.mi.playingSlug = item.slug;
+    renderMiGrid();
+    audio.addEventListener('ended', stopMiPreview);
+    audio.addEventListener('error', () => {
+      stopMiPreview();
+      toast(t('play.failed', { msg: item.name }), 'err');
+    });
+    audio.play().catch((err) => {
+      stopMiPreview();
+      toast(t('play.failed', { msg: err.message }), 'err');
+    });
+  }
+
+  function renderMiChips() {
+    const box = $('miChips');
+    const chips = t('mi.defaultChips')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    box.replaceChildren(
+      ...chips.map((label) => {
+        const btn = el('button', { type: 'button', className: 'tenor-chip', textContent: label });
+        btn.addEventListener('click', () => {
+          $('miQuery').value = label;
+          void searchMyinstantsSounds();
+        });
+        return btn;
+      })
+    );
+  }
+
+  function renderMiGrid() {
+    const grid = $('miGrid');
+    const items = state.mi.items;
+    grid.classList.toggle('hidden', items.length === 0);
+    if (!items.length) {
+      grid.replaceChildren();
+      return;
+    }
+
+    grid.replaceChildren(
+      ...items.map((item) => {
+        const playing = state.mi.playingSlug === item.slug;
+        const importing = state.mi.importingSlug === item.slug;
+        const padBtn = el(
+          'button',
+          {
+            type: 'button',
+            className: 'mi-pad',
+            style: `--mi-color: ${item.color}`,
+            title: playing ? t('mi.stopTitle', { name: item.name }) : t('mi.playTitle', { name: item.name }),
+            'aria-label': playing ? t('mi.stopTitle', { name: item.name }) : t('mi.playTitle', { name: item.name })
+          },
+          icon(playing ? 'stop' : 'play')
+        );
+        padBtn.addEventListener('click', () => toggleMiPreview(item));
+
+        const useBtn = el(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-soft btn-sm mi-use',
+            disabled: Boolean(state.mi.importingSlug),
+            textContent: importing ? t('mi.using') : t('mi.use')
+          }
+        );
+        useBtn.addEventListener('click', () => void importMyinstantsSound(item));
+
+        return el(
+          'div',
+          { className: 'mi-card', role: 'listitem' },
+          padBtn,
+          el('span', { className: 'mi-name', textContent: item.name, title: item.name }),
+          useBtn
+        );
+      })
+    );
+  }
+
+  async function searchMyinstantsSounds() {
+    if (state.mi.searching) return;
+    const query = $('miQuery').value.trim();
+    const btn = $('btnMiSearch');
+    state.mi.searching = true;
+    stopMiPreview();
+    hideNotice($('miResult'));
+    setBusy(btn, true, t('tenor.searching'));
+    try {
+      const params = new URLSearchParams({ q: query, limit: '30' });
+      const data = await api(`/api/myinstants/search?${params.toString()}`);
+      state.mi.items = Array.isArray(data.items) ? data.items : [];
+      renderMiGrid();
+      if (!state.mi.items.length) {
+        showNotice($('miResult'), { type: 'warn', text: t('mi.empty', { q: query || 'Myinstants' }) });
+      }
+    } catch (err) {
+      showNotice($('miResult'), { type: 'error', text: err.message });
+    } finally {
+      state.mi.searching = false;
+      setBusy(btn, false);
+    }
+  }
+
+  async function importMyinstantsSound(item) {
+    if (state.mi.importingSlug) return;
+    state.mi.importingSlug = item.slug;
+    stopMiPreview();
+    renderMiGrid();
+    showNotice($('miResult'), { type: 'ok', text: t('mi.using') });
+    try {
+      const res = await fetch('/api/myinstants/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: item.soundUrl, title: item.name })
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || t('http.error', { status: res.status }));
+      }
+      const blob = await res.blob();
+      const name = decodeURIComponent(res.headers.get('X-File-Name') || item.fileName || 'sound.mp3');
+      const file = new File([blob], name, { type: blob.type || item.mimeType || 'audio/mpeg' });
+      routeFile(file);
+      showNotice($('miResult'), { type: 'ok', text: t('mi.done', { name: item.name }) });
+    } catch (err) {
+      showNotice($('miResult'), { type: 'error', text: err.message });
+    } finally {
+      state.mi.importingSlug = null;
+      renderMiGrid();
+    }
+  }
+
+  $('btnMiSearch').addEventListener('click', () => void searchMyinstantsSounds());
+  $('miQuery').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    void searchMyinstantsSounds();
+  });
+  $('miTool').addEventListener('toggle', () => {
+    if ($('miTool').open && !state.mi.items.length && !state.mi.searching) {
+      void searchMyinstantsSounds();
+    }
+  });
+  renderMiChips();
 
   // =========================================================================
   // Crear sticker
@@ -1993,6 +2340,10 @@
     renderLibrary();
     renderWhatsApp(state.wa);
     renderLogs();
+    renderTenorSuggestions();
+    renderTenorGrid();
+    renderMiChips();
+    renderMiGrid();
   }
 
   function syncServerLanguage() {

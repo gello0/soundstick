@@ -235,3 +235,206 @@ test('HTTP API: ignora options.id del cliente y emite progreso por SSE', async (
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('HTTP API: Tenor sticker search & import (with URL validation)', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundstick-tenor-'));
+  const sampleWebp = path.join(tmpDir, 'sticker.webp');
+  await runFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc=size=128x128:rate=10:duration=1',
+    '-c:v', 'libwebp_anim', '-loop', '0',
+    sampleWebp
+  ]);
+  const webpBytes = fs.readFileSync(sampleWebp);
+
+  const storePayload = {
+    universal: {
+      search: {
+        'cat-low-stickers': {
+          results: [
+            {
+              id: '12345',
+              content_description: 'Happy Cat Sticker',
+              flags: ['sticker'],
+              itemurl: 'https://tenor.com/view/happy-cat-12345',
+              media_formats: {
+                tinywebp_transparent: {
+                  url: 'https://media.tenor.com/abc/happy-tiny.webp',
+                  dims: [128, 128],
+                  duration: 1.0,
+                  size: 4000
+                },
+                webp_transparent: {
+                  url: 'https://media.tenor.com/abc/happy.webp',
+                  dims: [512, 512],
+                  duration: 1.0,
+                  size: webpBytes.length
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    gifs: {
+      byId: {
+        '12345': {
+          id: '12345',
+          content_description: 'Happy Cat Sticker',
+          flags: ['sticker'],
+          itemurl: 'https://tenor.com/view/happy-cat-12345',
+          media_formats: {
+            tinywebp_transparent: { url: 'https://media.tenor.com/abc/happy-tiny.webp', dims: [128, 128], duration: 1.0 },
+            webp_transparent: { url: 'https://media.tenor.com/abc/happy.webp', dims: [512, 512], duration: 1.0 }
+          }
+        }
+      }
+    },
+    searchSuggestions: {
+      cat: { results: ['cat meme', 'cute cat'] }
+    }
+  };
+
+  const mockHtml = `<!doctype html><html><script id="store-cache" type="text/x-cache">${JSON.stringify(storePayload)}</script></html>`;
+  const tenorFetch = async (targetUrl) => {
+    if (String(targetUrl).startsWith('https://tenor.com/')) {
+      return new Response(mockHtml, { status: 200, headers: { 'Content-Type': 'text/html' } });
+    }
+    if (String(targetUrl) === 'https://media.tenor.com/abc/happy.webp') {
+      return new Response(webpBytes, { status: 200, headers: { 'Content-Type': 'image/webp' } });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const app = createApp({ autoConnect: false, libraryDir: path.join(tmpDir, 'library'), tenorFetch });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const { port } = app.server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const searchRes = await fetch(`${base}/api/tenor/search?q=cat&type=stickers`);
+    assert.equal(searchRes.status, 200);
+    const searchJson = await searchRes.json();
+    assert.equal(searchJson.ok, true);
+    assert.equal(searchJson.items.length, 1);
+    assert.equal(searchJson.items[0].id, '12345');
+    assert.equal(searchJson.items[0].importUrl, 'https://media.tenor.com/abc/happy.webp');
+    assert.deepEqual(searchJson.suggestions, ['cat meme', 'cute cat']);
+
+    const importRes = await fetch(`${base}/api/tenor/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: searchJson.items[0].importUrl, title: searchJson.items[0].title })
+    });
+    assert.equal(importRes.status, 200);
+    assert.equal(importRes.headers.get('content-type'), 'image/webp');
+    assert.equal(decodeURIComponent(importRes.headers.get('x-file-name')), 'happy-cat-sticker.webp');
+    const importedBuf = Buffer.from(await importRes.arrayBuffer());
+    assert.deepEqual(importedBuf, webpBytes);
+
+    const viewImportRes = await fetch(`${base}/api/tenor/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pageUrl: 'https://tenor.com/view/happy-cat-12345' })
+    });
+    assert.equal(viewImportRes.status, 200);
+    assert.deepEqual(Buffer.from(await viewImportRes.arrayBuffer()), webpBytes);
+
+    const badRes = await fetch(`${base}/api/tenor/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://evil.example/payload.webp' })
+    });
+    assert.equal(badRes.status, 400);
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('HTTP API: Myinstants search & import (with URL validation)', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundstick-mi-'));
+  const sampleMp3 = path.join(tmpDir, 'boom.mp3');
+  await runFfmpeg([
+    '-f', 'lavfi', '-i', 'sine=frequency=220:duration=0.6',
+    '-c:a', 'libmp3lame', '-q:a', '4',
+    sampleMp3
+  ]);
+  const mp3Bytes = fs.readFileSync(sampleMp3);
+
+  const myinstantsFetch = async (targetUrl) => {
+    const s = String(targetUrl);
+    if (s.includes('/api/v1/instants/?') && s.includes('name=boom')) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              name: 'Vine Boom',
+              slug: 'vine-boom-70972',
+              sound: 'https://www.myinstants.com/media/sounds/vine-boom.mp3',
+              color: 'FF0000'
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (s.includes('/api/v1/instants/vine-boom-70972/')) {
+      return new Response(
+        JSON.stringify({
+          name: 'Vine Boom',
+          slug: 'vine-boom-70972',
+          sound: 'https://www.myinstants.com/media/sounds/vine-boom.mp3',
+          color: 'FF0000'
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (s === 'https://www.myinstants.com/media/sounds/vine-boom.mp3') {
+      return new Response(mp3Bytes, { status: 200, headers: { 'Content-Type': 'audio/mpeg' } });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const app = createApp({ autoConnect: false, libraryDir: path.join(tmpDir, 'library'), myinstantsFetch });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const { port } = app.server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const searchRes = await fetch(`${base}/api/myinstants/search?q=boom`);
+    assert.equal(searchRes.status, 200);
+    const searchJson = await searchRes.json();
+    assert.equal(searchJson.ok, true);
+    assert.equal(searchJson.items.length, 1);
+    assert.equal(searchJson.items[0].slug, 'vine-boom-70972');
+    assert.equal(searchJson.items[0].color, '#ff0000');
+
+    const importRes = await fetch(`${base}/api/myinstants/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: searchJson.items[0].soundUrl, title: searchJson.items[0].name })
+    });
+    assert.equal(importRes.status, 200);
+    assert.equal(importRes.headers.get('content-type'), 'audio/mpeg');
+    assert.equal(decodeURIComponent(importRes.headers.get('x-file-name')), 'vine-boom.mp3');
+    assert.deepEqual(Buffer.from(await importRes.arrayBuffer()), mp3Bytes);
+
+    const pageImportRes = await fetch(`${base}/api/myinstants/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pageUrl: 'https://www.myinstants.com/en/instant/vine-boom-70972/' })
+    });
+    assert.equal(pageImportRes.status, 200);
+    assert.deepEqual(Buffer.from(await pageImportRes.arrayBuffer()), mp3Bytes);
+
+    const badRes = await fetch(`${base}/api/myinstants/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://evil.example/media/sounds/bad.mp3' })
+    });
+    assert.equal(badRes.status, 400);
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
