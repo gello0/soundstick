@@ -569,6 +569,28 @@ code {
   padding-top: 4px;
   border-top: 1px dashed var(--line);
 }
+.ai-options-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: center;
+}
+.ai-opt-group,
+.gif-opt-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ai-opt-label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.gif-opts-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+}
 .mi-tool { margin-bottom: 24px; }
 .yt-tool summary {
   display: flex;

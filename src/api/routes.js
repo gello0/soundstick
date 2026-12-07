@@ -17,6 +17,7 @@ import { buildSoundSticker } from '../media/builder.js';
 import { computeWaveform } from '../media/audio.js';
 import { checkYtDlp, downloadFromYoutube, normalizeYoutubeUrl, parseTimestamp } from '../media/youtube.js';
 import { downloadTenorMedia, normalizeTenorPageUrl, searchTenor } from '../media/tenor.js';
+import { downloadGiphyMedia, normalizeGiphyPageUrl, searchGiphy } from '../media/giphy.js';
 import {
   downloadMyinstantsMedia,
   normalizeMyinstantsPageUrl,
@@ -282,6 +283,7 @@ export function createRequestHandler({
   whatsapp,
   library,
   tenorFetch = fetch,
+  giphyFetch = fetch,
   myinstantsFetch = fetch,
   tunaFetch = fetch,
   wikimediaFetch = fetch,
@@ -295,10 +297,15 @@ export function createRequestHandler({
     return cachedFfmpeg;
   };
 
-  // yt-dlp se vuelve a comprobar si faltaba, por si el usuario lo instala con la app abierta
+  // yt-dlp se vuelve a comprobar cada 60 s si faltaba, por si el usuario lo instala con la app abierta
   let cachedYtDlp = null;
+  let cachedYtDlpAt = 0;
   const getYtDlpInfo = async () => {
-    if (!cachedYtDlp?.ok) cachedYtDlp = await checkYtDlp();
+    const now = Date.now();
+    if (!cachedYtDlp || (!cachedYtDlp.ok && now - cachedYtDlpAt > 60_000)) {
+      cachedYtDlp = await checkYtDlp();
+      cachedYtDlpAt = now;
+    }
     return cachedYtDlp;
   };
   let youtubeBusy = false;
@@ -536,36 +543,55 @@ export function createRequestHandler({
       return;
     }
 
-    // -------- Búsqueda e importación desde Tenor --------
-    if (method === 'GET' && pathname === '/api/tenor/search') {
+    // -------- Búsqueda e importación de GIFs y stickers (Tenor / GIPHY) --------
+    const visualProviders = {
+      tenor: {
+        search: searchTenor,
+        download: downloadTenorMedia,
+        normalizePage: normalizeTenorPageUrl,
+        fetchImpl: tenorFetch
+      },
+      giphy: {
+        search: searchGiphy,
+        download: downloadGiphyMedia,
+        normalizePage: normalizeGiphyPageUrl,
+        fetchImpl: giphyFetch
+      }
+    };
+
+    const visualSearchMatch = /^\/api\/(tenor|giphy)\/search$/.exec(pathname);
+    if (method === 'GET' && visualSearchMatch) {
+      const provider = visualProviders[visualSearchMatch[1]];
       const q = url.searchParams.get('q') || '';
       const type = url.searchParams.get('type') === 'gifs' ? 'gifs' : 'stickers';
       const limit = Number(url.searchParams.get('limit') || 40);
-      const result = await searchTenor({ query: q, type, limit, fetchImpl: tenorFetch });
-      return sendJson(res, 200, { ok: true, ...result });
+      const result = await provider.search({ query: q, type, limit, fetchImpl: provider.fetchImpl });
+      return sendJson(res, 200, { ok: true, source: visualSearchMatch[1], ...result });
     }
 
-    if (method === 'POST' && pathname === '/api/tenor/import') {
+    const visualImportMatch = /^\/api\/(tenor|giphy)\/import$/.exec(pathname);
+    if (method === 'POST' && visualImportMatch) {
+      const provider = visualProviders[visualImportMatch[1]];
       const body = await readJsonBody(req);
       let mediaUrl = typeof body.url === 'string' ? body.url.trim() : '';
       let mediaTitle = typeof body.title === 'string' ? body.title.trim() : '';
 
-      const pageUrl = normalizeTenorPageUrl(body.pageUrl || mediaUrl);
+      const pageUrl = provider.normalizePage(body.pageUrl || mediaUrl);
       if (pageUrl) {
-        const resolved = await searchTenor({ query: pageUrl, limit: 1, fetchImpl: tenorFetch });
+        const resolved = await provider.search({ query: pageUrl, limit: 1, fetchImpl: provider.fetchImpl });
         const first = resolved.items[0];
         if (!first) {
-          throw httpError(404, tr('No se encontró ningún sticker en ese enlace de Tenor.', 'No sticker was found at that Tenor link.'));
+          throw httpError(404, tr('No se encontró ningún sticker o GIF en ese enlace.', 'No sticker or GIF was found at that link.'));
         }
         mediaUrl = first.importUrl;
         if (!mediaTitle) mediaTitle = first.title;
       }
 
       if (!mediaUrl) {
-        throw httpError(400, tr('Falta la URL de Tenor a importar.', 'Missing Tenor URL to import.'));
+        throw httpError(400, tr('Falta la URL de imagen o GIF a importar.', 'Missing sticker or GIF URL to import.'));
       }
 
-      const media = await downloadTenorMedia({ url: mediaUrl, title: mediaTitle, fetchImpl: tenorFetch });
+      const media = await provider.download({ url: mediaUrl, title: mediaTitle, fetchImpl: provider.fetchImpl });
       sendImportedMedia(res, media);
       return;
     }
@@ -652,9 +678,12 @@ export function createRequestHandler({
         prompt: body.prompt,
         settings: loadSettings(),
         variant: Number(body.variant) || 0,
+        visualType: body.visualType,
+        fitMode: body.fitMode,
         excludeVisualIds: Array.isArray(body.excludeVisualIds) ? body.excludeVisualIds : [],
         excludeSoundSlugs: Array.isArray(body.excludeSoundSlugs) ? body.excludeSoundSlugs : [],
         tenorFetch,
+        giphyFetch,
         myinstantsFetch,
         tunaFetch,
         wikimediaFetch,
@@ -674,10 +703,15 @@ export function createRequestHandler({
         settings: loadSettings(),
         library,
         variant: Number(body.variant) || 0,
+        visualType: body.visualType,
+        fitMode: body.fitMode,
+        speed: Number(body.speed) || 1,
+        gifEffect: body.gifEffect,
         excludeVisualIds: Array.isArray(body.excludeVisualIds) ? body.excludeVisualIds : [],
         excludeSoundSlugs: Array.isArray(body.excludeSoundSlugs) ? body.excludeSoundSlugs : [],
         onProgress: reportProgress,
         tenorFetch,
+        giphyFetch,
         myinstantsFetch,
         tunaFetch,
         wikimediaFetch,

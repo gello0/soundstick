@@ -7,7 +7,7 @@ import {
   sanitizeAudioBaseName
 } from './httpMedia.js';
 
-const DEFAULT_TIMEOUT_MS = 20_000;
+const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_LIMIT = 24;
 const MAX_SOURCE_BYTES = 15 * 1024 * 1024;
 

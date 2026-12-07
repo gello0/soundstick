@@ -38,6 +38,13 @@ import {
   normalizeWikimediaMediaUrl,
   normalizeWikimediaPage
 } from '../src/media/wikimedia.js';
+import {
+  buildGiphySearchUrl,
+  extractGiphyObjects,
+  normalizeGiphyItem,
+  normalizeGiphyMediaUrl,
+  normalizeGiphyPageUrl
+} from '../src/media/giphy.js';
 
 test('media pipeline: video with audio -> animated 512x512 WebP + Opus 48kHz + EXIF sound-sha256', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundstick-media-'));
@@ -445,4 +452,77 @@ test('tuna & wikimedia: validates URLs, extracts IDs/titles, and normalizes item
   assert.equal(wmItem.name, 'Meow domestic cat');
   assert.equal(wmItem.durationSec, 1.2);
   assert.equal(wmItem.soundUrl, 'https://upload.wikimedia.org/wikipedia/commons/0/0c/Meow_domestic_cat.ogg');
+});
+
+test('giphy & gif options: parses RSC payload, validates URLs, and builds boomerang/speed GIF stickers', async () => {
+  assert.equal(normalizeGiphyPageUrl('https://giphy.com/gifs/cat-774uK11mxE3W0cjE8L'), 'https://giphy.com/gifs/cat-774uK11mxE3W0cjE8L');
+  assert.equal(normalizeGiphyMediaUrl('https://media1.giphy.com/media/abc/giphy.webp'), 'https://media1.giphy.com/media/abc/giphy.webp');
+  assert.equal(normalizeGiphyMediaUrl('https://evil.example/media/abc/giphy.webp'), null);
+  assert.equal(buildGiphySearchUrl('happy cat', { type: 'stickers' }), 'https://giphy.com/search/happy-cat?type=stickers');
+  assert.equal(buildGiphySearchUrl('happy cat', { type: 'gifs' }), 'https://giphy.com/search/happy-cat');
+
+  const giphyPayload = JSON.stringify({
+    type: 'gif',
+    id: 'abc123',
+    title: 'Happy Cat GIF',
+    is_sticker: 0,
+    url: 'https://giphy.com/gifs/happy-cat-abc123',
+    images: {
+      original: {
+        width: '240',
+        height: '240',
+        frames: '30',
+        webp: 'https://media1.giphy.com/media/abc123/giphy.webp',
+        url: 'https://media1.giphy.com/media/abc123/giphy.gif'
+      },
+      fixed_height_small: {
+        webp: 'https://media1.giphy.com/media/abc123/100.webp'
+      }
+    }
+  });
+  const html = `<script>self.__next_f.push([1,${JSON.stringify(`foo:${giphyPayload}`)}])</script>`;
+  const objs = extractGiphyObjects(html);
+  assert.equal(objs.length, 1);
+  const gItem = normalizeGiphyItem(objs[0]);
+  assert.equal(gItem.source, 'giphy');
+  assert.equal(gItem.previewUrl, 'https://media1.giphy.com/media/abc123/100.webp');
+  assert.equal(gItem.importUrl, 'https://media1.giphy.com/media/abc123/giphy.webp');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundstick-gif-opts-'));
+  const gifFile = path.join(tmpDir, 'anim.gif');
+  const wavFile = path.join(tmpDir, 'tone.wav');
+  try {
+    await runFfmpeg(['-f', 'lavfi', '-i', 'testsrc=size=160x160:rate=10:duration=1.0', gifFile]);
+    await runFfmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=1.8', '-ar', '48000', '-ac', '1', wavFile]);
+
+    const boomerang = await buildSoundSticker({
+      visualPath: gifFile,
+      audioPath: wavFile,
+      outDir: path.join(tmpDir, 'out_boom'),
+      options: {
+        syncMode: 'loop',
+        speed: 1.5,
+        gifEffect: 'boomerang',
+        audioDurationSec: 1.6
+      }
+    });
+    assert.equal(boomerang.visual.animated, true);
+    assert.equal(boomerang.verified.exifSoundSha256Match, true);
+
+    const reversed = await buildSoundSticker({
+      visualPath: gifFile,
+      audioPath: wavFile,
+      outDir: path.join(tmpDir, 'out_rev'),
+      options: {
+        syncMode: 'loop',
+        speed: 2,
+        gifEffect: 'reverse',
+        audioDurationSec: 1.2
+      }
+    });
+    assert.equal(reversed.visual.animated, true);
+    assert.equal(reversed.verified.exifSoundSha256Match, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -91,6 +91,8 @@ async function runBuild({ jobId, workDir, visualPath, audioPath, options, onProg
     syncMode: options.syncMode || (audioPath ? 'loop' : 'trim'),
     fitMode: options.fitMode || 'contain',
     cropRect: options.cropRect || null,
+    speed: options.speed ?? 1,
+    gifEffect: options.gifEffect || 'normal',
     exifBuffer,
     maxBytes: maxStickerBytes,
     maxFrames: LIMITS.MAX_FRAMES

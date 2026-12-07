@@ -9,6 +9,7 @@ import { downloadMyinstantsMedia, searchMyinstants } from './myinstants.js';
 import { downloadTunaMedia, searchTuna } from './tuna.js';
 import { downloadWikimediaMedia, searchWikimediaAudio } from './wikimedia.js';
 import { downloadTenorMedia, searchTenor } from './tenor.js';
+import { downloadGiphyMedia, searchGiphy } from './giphy.js';
 
 const AI_TIMEOUT_MS = 20_000;
 
@@ -353,9 +354,15 @@ export async function planStickerWithAI(prompt, settings = loadSettings(), fetch
   return { plan: localPlan, aiSource: 'local', usedFallback: false };
 }
 
-export function scoreTenorCandidate(item, query) {
+export function scoreTenorCandidate(item, query, preferredType = 'any') {
   let score = 0;
-  if (item.isSticker) score += 25;
+  if (preferredType === 'stickers') {
+    if (item.isSticker) score += 25;
+  } else if (preferredType === 'gifs') {
+    if (!item.isSticker) score += 15;
+  } else if (item.isSticker) {
+    score += 8;
+  }
   if (!item.isStatic) score += 20;
   if (item.duration >= 0.8 && item.duration <= 7.5) score += 12;
   else if (item.duration > 10) score -= 8;
@@ -417,9 +424,12 @@ export async function findStickerAndSound({
   prompt,
   settings = loadSettings(),
   variant = 0,
+  visualType = 'auto', // 'auto' | 'stickers' | 'gifs' | 'any'
+  fitMode = null,
   excludeVisualIds = [],
   excludeSoundSlugs = [],
   tenorFetch = fetch,
+  giphyFetch = fetch,
   myinstantsFetch = fetch,
   tunaFetch = fetch,
   wikimediaFetch = fetch,
@@ -433,34 +443,51 @@ export async function findStickerAndSound({
   }
 
   const { plan, aiSource, usedFallback, llmError } = await planStickerWithAI(cleanPrompt, settings, aiFetch);
+  const effectiveType = ['stickers', 'gifs', 'any'].includes(visualType) ? visualType : plan.tenorType || 'stickers';
+  if (fitMode === 'contain' || fitMode === 'cover') plan.fitMode = fitMode;
+  if (effectiveType === 'gifs' || effectiveType === 'stickers') plan.tenorType = effectiveType;
 
-  const safeSearch = async (fn, query, fallback, extra = {}) => {
+  const safeSearch = async (fn, query, fallback, extra = {}, capMs = 6000) => {
+    let timer;
+    const run = (async () => {
+      try {
+        const r = await fn({ query, ...extra });
+        if (r.items.length || !fallback || fallback === query) return r.items;
+        const r2 = await fn({ query: fallback, ...extra });
+        return r2.items;
+      } catch {
+        return [];
+      }
+    })();
+    const cap = new Promise((resolve) => {
+      timer = setTimeout(() => resolve([]), capMs);
+      timer.unref?.();
+    });
     try {
-      const r = await fn({ query, ...extra });
-      if (r.items.length || !fallback || fallback === query) return r.items;
-      const r2 = await fn({ query: fallback, ...extra });
-      return r2.items;
-    } catch {
-      return [];
+      return await Promise.race([run, cap]);
+    } finally {
+      clearTimeout(timer);
     }
   };
 
-  const [tenorRes, miItems, tunaItems, wmItems] = await Promise.all([
-    searchTenor({ query: plan.tenorQuery, type: plan.tenorType, limit: 24, fetchImpl: tenorFetch }).then(async (r) => {
-      if (r.items.length || !plan.tenorFallback || plan.tenorFallback === plan.tenorQuery) return r;
-      return searchTenor({ query: plan.tenorFallback, type: plan.tenorType, limit: 24, fetchImpl: tenorFetch });
-    }),
-    safeSearch(searchMyinstants, plan.myinstantsQuery, plan.myinstantsFallback, { limit: 15, fetchImpl: myinstantsFetch }),
-    safeSearch(searchTuna, plan.myinstantsQuery, plan.myinstantsFallback, { limit: 12, fetchImpl: tunaFetch }),
-    safeSearch(searchWikimediaAudio, plan.myinstantsQuery, plan.myinstantsFallback, { limit: 8, fetchImpl: wikimediaFetch })
+  const tenorTypeArg = effectiveType === 'gifs' ? 'gifs' : 'stickers';
+  const giphyTypeArg = effectiveType === 'stickers' ? 'stickers' : 'gifs';
+
+  const [tenorItems, giphyItems, miItems, tunaItems, wmItems] = await Promise.all([
+    safeSearch(searchTenor, plan.tenorQuery, plan.tenorFallback, { type: tenorTypeArg, limit: 20, fetchImpl: tenorFetch }, 7000),
+    safeSearch(searchGiphy, plan.tenorQuery, plan.tenorFallback, { type: giphyTypeArg, limit: 16, fetchImpl: giphyFetch }, 4000),
+    safeSearch(searchMyinstants, plan.myinstantsQuery, plan.myinstantsFallback, { limit: 15, fetchImpl: myinstantsFetch }, 6000),
+    safeSearch(searchTuna, plan.myinstantsQuery, plan.myinstantsFallback, { limit: 12, fetchImpl: tunaFetch }, 4000),
+    safeSearch(searchWikimediaAudio, plan.myinstantsQuery, plan.myinstantsFallback, { limit: 8, fetchImpl: wikimediaFetch }, 3500)
   ]);
 
+  const allVisuals = [...tenorItems, ...giphyItems];
   const allSounds = [...miItems, ...tunaItems, ...wmItems];
 
   const visualPick = rankAndPick(
-    tenorRes.items,
+    allVisuals,
     plan.tenorQuery,
-    scoreTenorCandidate,
+    (it, q) => scoreTenorCandidate(it, q, effectiveType),
     excludeVisualIds,
     (it) => it.id,
     variant
@@ -475,7 +502,7 @@ export async function findStickerAndSound({
   );
 
   if (!visualPick.chosen) {
-    throw new Error(tr(`No encontré stickers en Tenor para «${plan.tenorQuery}». Prueba otra descripción.`, `Could not find Tenor stickers for "${plan.tenorQuery}". Try another prompt.`));
+    throw new Error(tr(`No encontré stickers o GIFs para «${plan.tenorQuery}». Prueba otra descripción.`, `Could not find stickers or GIFs for "${plan.tenorQuery}". Try another prompt.`));
   }
   if (!soundPick.chosen) {
     throw new Error(tr(`No encontré sonidos para «${plan.myinstantsQuery}». Prueba otra descripción.`, `Could not find sounds for "${plan.myinstantsQuery}". Try another prompt.`));
@@ -495,7 +522,7 @@ export async function findStickerAndSound({
 }
 
 /**
- * Flujo automático completo: planifica con IA, busca en Tenor + Myinstants,
+ * Flujo automático completo: planifica con IA, busca visual (Tenor + GIPHY) y sonido,
  * descarga ambos archivos, genera el sticker con audio y lo guarda en la biblioteca.
  */
 export async function generateAiSticker({
@@ -503,10 +530,15 @@ export async function generateAiSticker({
   settings = loadSettings(),
   library = null,
   variant = 0,
+  visualType = 'auto',
+  fitMode = null,
+  speed = 1,
+  gifEffect = 'normal',
   excludeVisualIds = [],
   excludeSoundSlugs = [],
   onProgress = null,
   tenorFetch = fetch,
+  giphyFetch = fetch,
   myinstantsFetch = fetch,
   tunaFetch = fetch,
   wikimediaFetch = fetch,
@@ -528,9 +560,12 @@ export async function generateAiSticker({
     prompt,
     settings,
     variant,
+    visualType,
+    fitMode,
     excludeVisualIds,
     excludeSoundSlugs,
     tenorFetch,
+    giphyFetch,
     myinstantsFetch,
     tunaFetch,
     wikimediaFetch,
@@ -544,6 +579,12 @@ export async function generateAiSticker({
   let built = null;
   try {
     report('ai-download');
+    const downloadVisual = () => {
+      if (suggestion.visual.source === 'giphy') {
+        return downloadGiphyMedia({ url: suggestion.visual.importUrl, title: suggestion.visual.title, fetchImpl: giphyFetch });
+      }
+      return downloadTenorMedia({ url: suggestion.visual.importUrl, title: suggestion.visual.title, fetchImpl: tenorFetch });
+    };
     const downloadSound = () => {
       if (suggestion.sound.source === 'tuna') {
         return downloadTunaMedia({ url: suggestion.sound.soundUrl, title: suggestion.sound.name, fetchImpl: tunaFetch });
@@ -554,7 +595,7 @@ export async function generateAiSticker({
       return downloadMyinstantsMedia({ url: suggestion.sound.soundUrl, title: suggestion.sound.name, fetchImpl: myinstantsFetch });
     };
     const [visualMedia, soundMedia] = await Promise.all([
-      downloadTenorMedia({ url: suggestion.visual.importUrl, title: suggestion.visual.title, fetchImpl: tenorFetch }),
+      downloadVisual(),
       downloadSound()
     ]);
 
@@ -588,6 +629,8 @@ export async function generateAiSticker({
         maxStickerKb: settings.maxStickerKb,
         fitMode: suggestion.plan.fitMode || 'contain',
         syncMode,
+        speed,
+        gifEffect,
         visualStartSec: 0,
         visualDurationSec: visualDur,
         audioStartSec: 0,

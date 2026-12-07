@@ -17,6 +17,8 @@
     mode: 'video', // 'video' | 'image-audio' | 'anim-audio'
     fit: 'contain',
     sync: 'loop',
+    gifSpeed: 1,
+    gifEffect: 'normal',
     visual: { file: null, url: null, probe: null, isImage: false, probing: false, failed: false },
     audio: { file: null, url: null, probe: null, probing: false, failed: false },
     titleAuto: true,
@@ -32,12 +34,16 @@
     sending: false,
     initialized: false,
     rec: null,
-    tenor: { type: 'stickers', searching: false, importingId: null, items: [], suggestions: [] },
-    mi: { source: 'myinstants', searching: false, importingSlug: null, playingSlug: null, items: [], audio: null },
+    tenor: { source: 'tenor', type: 'stickers', searching: false, abort: null, importingId: null, items: [], suggestions: [] },
+    mi: { source: 'myinstants', searching: false, abort: null, importingSlug: null, playingSlug: null, items: [], audio: null },
     ai: {
       busy: false,
       id: null,
       variant: 0,
+      visualType: 'auto',
+      fitMode: 'contain',
+      gifEffect: 'normal',
+      speed: 1,
       lastPrompt: '',
       lastPick: null,
       excludeVisualIds: [],
@@ -165,18 +171,45 @@
       button.classList.remove('is-busy');
       button.disabled = false;
       retranslate(button);
+    } else {
+      button.classList.remove('is-busy');
+      button.disabled = false;
     }
   }
 
   // ---------- API ----------
-  async function api(url, opts = {}) {
-    const res = await fetch(url, opts);
+  async function fetchWithTimeout(url, opts = {}, timeoutMs = 45_000) {
+    const controller = new AbortController();
+    let timedOut = false;
+    const extSignal = opts.signal;
+    const onExtAbort = () => controller.abort();
+    if (extSignal) {
+      if (extSignal.aborted) controller.abort();
+      else extSignal.addEventListener('abort', onExtAbort, { once: true });
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    try {
+      return await fetch(url, { ...opts, signal: controller.signal });
+    } catch (err) {
+      if (timedOut) throw new Error(t('error.timeout'));
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (extSignal) extSignal.removeEventListener('abort', onExtAbort);
+    }
+  }
+
+  async function api(url, opts = {}, timeoutMs = 45_000) {
+    const res = await fetchWithTimeout(url, opts, timeoutMs);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || t('http.error', { status: res.status }));
     return data;
   }
-  const postJson = (url, body = {}, method = 'POST') =>
-    api(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const postJson = (url, body = {}, method = 'POST', timeoutMs = 45_000) =>
+    api(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, timeoutMs);
 
   // =========================================================================
   // Tema claro / oscuro
@@ -256,6 +289,24 @@
   });
   bindSeg($('syncSeg'), (v) => {
     state.sync = v;
+  });
+  bindSeg($('gifSpeedSeg'), (v) => {
+    state.gifSpeed = Number(v) || 1;
+  });
+  bindSeg($('gifEffectSeg'), (v) => {
+    state.gifEffect = v;
+  });
+  bindSeg($('aiVisualTypeSeg'), (v) => {
+    state.ai.visualType = v;
+  });
+  bindSeg($('aiFitSeg'), (v) => {
+    state.ai.fitMode = v;
+  });
+  bindSeg($('aiEffectSeg'), (v) => {
+    state.ai.gifEffect = v;
+  });
+  bindSeg($('aiSpeedSeg'), (v) => {
+    state.ai.speed = Number(v) || 1;
   });
 
   // =========================================================================
@@ -725,6 +776,7 @@
     $('audioBlock').classList.toggle('hidden', !usesAudio);
     const showSync = usesAudio && (state.visual.file ? visualIsAnimated() : state.mode === 'anim-audio');
     $('syncBlock').classList.toggle('hidden', !showSync);
+    $('gifOptsBlock').classList.toggle('hidden', !showSync);
     $('visualTrim').classList.toggle('hidden', !(state.visual.file && visualIsAnimated()));
     const audioReady = Boolean(state.audio.file && state.audio.probe?.hasAudio);
     $('audioTrim').classList.toggle('hidden', !audioReady);
@@ -768,7 +820,7 @@
   async function probeFile(file) {
     const fd = new FormData();
     fd.append('file', file);
-    const { info } = await api('/api/media/probe', { method: 'POST', body: fd });
+    const { info } = await api('/api/media/probe', { method: 'POST', body: fd }, 30_000);
     return info;
   }
 
@@ -1044,6 +1096,16 @@
     }
     if (TENOR_LINK.test(text.trim())) {
       e.preventDefault();
+      setVisualSource('tenor');
+      $('tenorTool').open = true;
+      $('tenorQuery').value = text.trim();
+      $('tenorQuery').focus();
+      void searchTenorStickers();
+      return;
+    }
+    if (GIPHY_LINK.test(text.trim())) {
+      e.preventDefault();
+      setVisualSource('giphy');
       $('tenorTool').open = true;
       $('tenorQuery').value = text.trim();
       $('tenorQuery').focus();
@@ -1264,16 +1326,24 @@
 
   async function loadPairIntoEditor(visual, sound, plan) {
     const [visRes, sndRes] = await Promise.all([
-      fetch('/api/tenor/import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: visual.importUrl, title: visual.title })
-      }),
-      fetch(importSoundEndpoint(sound.source), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: sound.soundUrl, title: sound.name })
-      })
+      fetchWithTimeout(
+        importVisualEndpoint(visual.source),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: visual.importUrl, title: visual.title })
+        },
+        25_000
+      ),
+      fetchWithTimeout(
+        importSoundEndpoint(sound.source),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: sound.soundUrl, title: sound.name })
+        },
+        25_000
+      )
     ]);
     if (!visRes.ok) throw new Error(t('http.error', { status: visRes.status }));
     if (!sndRes.ok) throw new Error(t('http.error', { status: sndRes.status }));
@@ -1295,6 +1365,10 @@
       setSeg($('syncSeg'), plan.syncMode);
       state.sync = plan.syncMode;
     }
+    setSeg($('gifSpeedSeg'), String(state.ai.speed || 1));
+    state.gifSpeed = state.ai.speed || 1;
+    setSeg($('gifEffectSeg'), state.ai.gifEffect || 'normal');
+    state.gifEffect = state.ai.gifEffect || 'normal';
     if (plan?.emoji) $('emoji').value = plan.emoji;
 
     void loadVisual(visFile);
@@ -1345,13 +1419,22 @@
     setAiProgress(4, t('ai.starting'));
 
     try {
-      const data = await postJson('/api/ai/generate', {
-        prompt,
-        progressId,
-        variant: state.ai.variant,
-        excludeVisualIds: state.ai.excludeVisualIds,
-        excludeSoundSlugs: state.ai.excludeSoundSlugs
-      });
+      const data = await postJson(
+        '/api/ai/generate',
+        {
+          prompt,
+          progressId,
+          variant: state.ai.variant,
+          visualType: state.ai.visualType,
+          fitMode: state.ai.fitMode,
+          speed: state.ai.speed,
+          gifEffect: state.ai.gifEffect,
+          excludeVisualIds: state.ai.excludeVisualIds,
+          excludeSoundSlugs: state.ai.excludeSoundSlugs
+        },
+        'POST',
+        120_000
+      );
 
       state.ai.lastPick = data;
       if (data.visual?.id) state.ai.excludeVisualIds.push(data.visual.id);
@@ -1399,7 +1482,16 @@
     setAiProgress(20, t('ai.starting'));
 
     try {
-      const data = await postJson('/api/ai/suggest', { prompt });
+      const data = await postJson(
+        '/api/ai/suggest',
+        {
+          prompt,
+          visualType: state.ai.visualType,
+          fitMode: state.ai.fitMode
+        },
+        'POST',
+        25_000
+      );
       state.ai.lastPrompt = prompt;
       state.ai.lastPick = data;
       if (Array.isArray(data.visualCandidates)) {
@@ -1487,11 +1579,15 @@
     $('ytProgress').classList.remove('hidden');
     setYtProgress(2, t('yt.starting'));
     try {
-      const res = await fetch('/api/youtube/download', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, format, start: $('ytStart').value, end: $('ytEnd').value, progressId: state.yt.id })
-      });
+      const res = await fetchWithTimeout(
+        '/api/youtube/download',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url, format, start: $('ytStart').value, end: $('ytEnd').value, progressId: state.yt.id })
+        },
+        180_000
+      );
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         if (res.status === 501) $('ytMissing').classList.remove('hidden');
@@ -1529,9 +1625,24 @@
   });
 
   // =========================================================================
-  // Herramienta: buscar e importar stickers de Tenor
+  // Herramienta: buscar e importar stickers y GIFs (Tenor / GIPHY)
   // =========================================================================
   const TENOR_LINK = /^https?:\/\/(www\.)?tenor\.(com|co)\/\S+$/i;
+  const GIPHY_LINK = /^https?:\/\/(www\.)?giphy\.com\/\S+$/i;
+
+  function searchVisualEndpoint(source) {
+    return source === 'giphy' ? '/api/giphy/search' : '/api/tenor/search';
+  }
+
+  function importVisualEndpoint(source) {
+    return source === 'giphy' ? '/api/giphy/import' : '/api/tenor/import';
+  }
+
+  function setVisualSource(source) {
+    const next = source === 'giphy' ? 'giphy' : 'tenor';
+    state.tenor.source = next;
+    setSeg($('visualSourceSeg'), next);
+  }
 
   function renderTenorSuggestions() {
     const box = $('tenorSuggestions');
@@ -1592,7 +1703,9 @@
   }
 
   async function searchTenorStickers() {
-    if (state.tenor.searching) return;
+    if (state.tenor.abort) state.tenor.abort.abort();
+    const controller = new AbortController();
+    state.tenor.abort = controller;
     const query = $('tenorQuery').value.trim();
     const btn = $('btnTenorSearch');
     state.tenor.searching = true;
@@ -1604,7 +1717,12 @@
         type: state.tenor.type,
         limit: '36'
       });
-      const data = await api(`/api/tenor/search?${params.toString()}`);
+      const data = await api(
+        `${searchVisualEndpoint(state.tenor.source)}?${params.toString()}`,
+        { signal: controller.signal },
+        20_000
+      );
+      if (state.tenor.abort !== controller) return;
       state.tenor.items = Array.isArray(data.items) ? data.items : [];
       state.tenor.suggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
       renderTenorSuggestions();
@@ -1613,10 +1731,14 @@
         showNotice($('tenorResult'), { type: 'warn', text: t('tenor.empty', { q: query || 'Tenor' }) });
       }
     } catch (err) {
+      if (err.name === 'AbortError') return;
       showNotice($('tenorResult'), { type: 'error', text: err.message });
     } finally {
-      state.tenor.searching = false;
-      setBusy(btn, false);
+      if (state.tenor.abort === controller) {
+        state.tenor.abort = null;
+        state.tenor.searching = false;
+        setBusy(btn, false);
+      }
     }
   }
 
@@ -1628,11 +1750,15 @@
     showNotice($('tenorResult'), { type: 'ok', text: t('tenor.importing') });
 
     try {
-      const res = await fetch('/api/tenor/import', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: item.importUrl, title: item.title })
-      });
+      const res = await fetchWithTimeout(
+        importVisualEndpoint(item.source || state.tenor.source),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: item.importUrl, title: item.title })
+        },
+        25_000
+      );
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         throw new Error(data.error || t('http.error', { status: res.status }));
@@ -1665,6 +1791,14 @@
     if (e.key !== 'Enter') return;
     e.preventDefault();
     void searchTenorStickers();
+  });
+  $('visualSourceSeg').querySelectorAll('button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.value === 'giphy' ? 'giphy' : 'tenor';
+      if (state.tenor.source === next) return;
+      setVisualSource(next);
+      if ($('tenorTool').open) void searchTenorStickers();
+    });
   });
   $('tenorTypeSeg').querySelectorAll('button').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1828,7 +1962,9 @@
   }
 
   async function searchMyinstantsSounds() {
-    if (state.mi.searching) return;
+    if (state.mi.abort) state.mi.abort.abort();
+    const controller = new AbortController();
+    state.mi.abort = controller;
     const query = $('miQuery').value.trim();
     const btn = $('btnMiSearch');
     state.mi.searching = true;
@@ -1837,17 +1973,26 @@
     setBusy(btn, true, t('tenor.searching'));
     try {
       const params = new URLSearchParams({ q: query, limit: '30' });
-      const data = await api(`${searchSoundEndpoint(state.mi.source)}?${params.toString()}`);
+      const data = await api(
+        `${searchSoundEndpoint(state.mi.source)}?${params.toString()}`,
+        { signal: controller.signal },
+        20_000
+      );
+      if (state.mi.abort !== controller) return;
       state.mi.items = Array.isArray(data.items) ? data.items : [];
       renderMiGrid();
       if (!state.mi.items.length) {
         showNotice($('miResult'), { type: 'warn', text: t('mi.empty', { q: query || soundSourceLabel(state.mi.source) }) });
       }
     } catch (err) {
+      if (err.name === 'AbortError') return;
       showNotice($('miResult'), { type: 'error', text: err.message });
     } finally {
-      state.mi.searching = false;
-      setBusy(btn, false);
+      if (state.mi.abort === controller) {
+        state.mi.abort = null;
+        state.mi.searching = false;
+        setBusy(btn, false);
+      }
     }
   }
 
@@ -1858,11 +2003,15 @@
     renderMiGrid();
     showNotice($('miResult'), { type: 'ok', text: t('mi.using') });
     try {
-      const res = await fetch(importSoundEndpoint(item.source || state.mi.source), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: item.soundUrl, title: item.name })
-      });
+      const res = await fetchWithTimeout(
+        importSoundEndpoint(item.source || state.mi.source),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: item.soundUrl, title: item.name })
+        },
+        25_000
+      );
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         throw new Error(data.error || t('http.error', { status: res.status }));
@@ -2005,12 +2154,14 @@
         opts.visualStartSec = vt.start;
         opts.visualDurationSec = vt.duration;
         opts.syncMode = state.sync;
+        opts.speed = state.gifSpeed;
+        opts.gifEffect = state.gifEffect;
       }
     }
     fd.append('options', JSON.stringify(opts));
 
     try {
-      const { sticker } = await api('/api/stickers/build', { method: 'POST', body: fd });
+      const { sticker } = await api('/api/stickers/build', { method: 'POST', body: fd }, 120_000);
       setProgress(100, t('build.done'));
       if (!state.library.some((i) => i.id === sticker.id)) state.library.unshift(sticker);
       renderLibrary();
@@ -2020,7 +2171,7 @@
       showNotice($('buildError'), { type: 'error', text: err.message });
       toast(err.message, 'err');
     } finally {
-      setTimeout(() => setBuilding(false), 350);
+      setBuilding(false);
     }
   });
 

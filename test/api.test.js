@@ -525,6 +525,7 @@ test('HTTP API: AI suggest, AI auto-generate sound sticker, and masked API key s
     return new Response(JSON.stringify({ error: { message: 'Invalid API key' } }), { status: 403 });
   };
 
+  const emptyGiphyFetch = async () => new Response('<html></html>', { status: 200 });
   const emptyTunaFetch = async () => new Response(JSON.stringify({ items: [] }), { status: 200 });
   const emptyWikimediaFetch = async () => new Response(JSON.stringify({ query: { pages: {} } }), { status: 200 });
 
@@ -532,6 +533,7 @@ test('HTTP API: AI suggest, AI auto-generate sound sticker, and masked API key s
     autoConnect: false,
     libraryDir: path.join(tmpDir, 'library'),
     tenorFetch,
+    giphyFetch: emptyGiphyFetch,
     myinstantsFetch,
     tunaFetch: emptyTunaFetch,
     wikimediaFetch: emptyWikimediaFetch,
@@ -738,6 +740,82 @@ test('HTTP API: Voicemod Tuna & Wikimedia Commons sound search & import', async 
       body: JSON.stringify({ url: 'https://evil.example/airhorn.mp3' })
     });
     assert.equal(badTuna.status, 400);
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('HTTP API: GIPHY GIF search & import + AI GIF options', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundstick-giphy-'));
+  const sampleWebp = path.join(tmpDir, 'gif.webp');
+  await runFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc=size=128x128:rate=10:duration=1.0',
+    '-c:v', 'libwebp_anim', '-loop', '0',
+    sampleWebp
+  ]);
+  const webpBytes = fs.readFileSync(sampleWebp);
+
+  const giphyObj = JSON.stringify({
+    type: 'gif',
+    id: 'gif777',
+    title: 'Party Dance GIF',
+    is_sticker: 0,
+    url: 'https://giphy.com/gifs/party-dance-gif777',
+    images: {
+      original: {
+        width: '200',
+        height: '200',
+        frames: '15',
+        webp: 'https://media1.giphy.com/media/gif777/giphy.webp'
+      },
+      fixed_height_small: {
+        webp: 'https://media1.giphy.com/media/gif777/100.webp'
+      }
+    }
+  });
+  const mockHtml = `<html><script>self.__next_f.push([1,${JSON.stringify(`x:${giphyObj}`)}])</script></html>`;
+  const giphyFetch = async (u) => {
+    const s = String(u);
+    if (s.startsWith('https://giphy.com/')) return new Response(mockHtml, { status: 200 });
+    if (s === 'https://media1.giphy.com/media/gif777/giphy.webp') {
+      return new Response(webpBytes, { status: 200, headers: { 'Content-Type': 'image/webp' } });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const app = createApp({
+    autoConnect: false,
+    libraryDir: path.join(tmpDir, 'library'),
+    giphyFetch
+  });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const { port } = app.server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const searchRes = await fetch(`${base}/api/giphy/search?q=party&type=gifs`);
+    assert.equal(searchRes.status, 200);
+    const searchJson = await searchRes.json();
+    assert.equal(searchJson.source, 'giphy');
+    assert.equal(searchJson.items.length, 1);
+    assert.equal(searchJson.items[0].id, 'giphy-gif777');
+
+    const importRes = await fetch(`${base}/api/giphy/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: searchJson.items[0].importUrl, title: searchJson.items[0].title })
+    });
+    assert.equal(importRes.status, 200);
+    assert.equal(decodeURIComponent(importRes.headers.get('x-file-name')), 'party-dance-gif.webp');
+    assert.deepEqual(Buffer.from(await importRes.arrayBuffer()), webpBytes);
+
+    const badRes = await fetch(`${base}/api/giphy/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://evil.example/giphy.webp' })
+    });
+    assert.equal(badRes.status, 400);
   } finally {
     await app.stop();
     fs.rmSync(tmpDir, { recursive: true, force: true });

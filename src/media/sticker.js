@@ -23,7 +23,8 @@ const PLAN_TIERS = Object.freeze([
 ]);
 // Con codificación entre cuadros, el coste crece menos que linealmente con los FPS
 const FPS_COST_EXPONENT = 0.8;
-const COMPRESSION_LEVEL = 4;
+const COMPRESSION_LEVEL = 3;
+const SAMPLE_COMPRESSION_LEVEL = 1;
 const BUDGET_RATIO = 0.94;
 const MAX_FULL_ENCODES = 4;
 const SAMPLE = Object.freeze({ windows: 3, windowSeconds: 2, fps: 12 });
@@ -224,6 +225,8 @@ export async function encodeStickerVisual(
     syncMode = 'keep', // 'keep' | 'loop' | 'freeze' | 'trim'
     fitMode = 'contain',
     cropRect = null,
+    speed = 1,
+    gifEffect = 'normal', // 'normal' | 'reverse' | 'boomerang'
     exifBuffer = null,
     maxBytes = LIMITS.DEFAULT_MAX_STICKER_BYTES,
     maxFrames = LIMITS.MAX_FRAMES,
@@ -259,10 +262,18 @@ export async function encodeStickerVisual(
   const sourceDur = probe.duration > 0 ? probe.duration : 3;
   const safeStart = Math.max(0, Number(startSec) || 0);
   const availDur = Math.max(0.25, sourceDur - safeStart);
+  const safeSpeed = Math.max(0.5, Math.min(2.0, Number(speed) || 1));
+  const safeEffect = ['reverse', 'boomerang'].includes(gifEffect) ? gifEffect : 'normal';
+  const hasSpeedChange = Math.abs(safeSpeed - 1) > 0.01;
 
-  let clipDur = durationSec && Number(durationSec) > 0
+  const rawClipDur = durationSec && Number(durationSec) > 0
     ? Math.min(Number(durationSec), availDur, LIMITS.MAX_DURATION_SECONDS)
     : Math.min(availDur, LIMITS.DEFAULT_MAX_DURATION_SECONDS);
+
+  let clipDur = Math.max(0.25, rawClipDur / safeSpeed);
+  if (safeEffect === 'boomerang') {
+    clipDur = Math.min(LIMITS.MAX_DURATION_SECONDS, clipDur * 2);
+  }
 
   let targetDur = clipDur;
   let loopInput = false;
@@ -285,23 +296,37 @@ export async function encodeStickerVisual(
   }
   targetDur = Math.max(0.25, targetDur);
 
-  // Preparar fuente recortada si vamos a hacer loop sobre un sub-tramo específico
+  // Preparar fuente recortada si hay velocidad/efecto o loop sobre un sub-tramo específico
   let effectiveInput = inputPath;
   let effectiveStart = safeStart;
   const tmpLoopSlice = `${outputWebpPath}.slice.mkv`;
   let createdSlice = false;
 
   try {
-    if (loopInput && (safeStart > 0.01 || clipDur < sourceDur - 0.1)) {
+    const needsSlice =
+      safeEffect !== 'normal' ||
+      hasSpeedChange ||
+      (loopInput && (probe.formatName.includes('webp') || safeStart > 0.01 || rawClipDur < sourceDur - 0.1));
+    if (needsSlice) {
       const sliceArgs = [];
       if (safeStart > 0) sliceArgs.push('-ss', safeStart.toFixed(3));
-      sliceArgs.push(
-        '-t', clipDur.toFixed(3),
-        '-i', inputPath,
-        '-an',
-        '-c:v', 'ffv1',
-        tmpLoopSlice
-      );
+      if (safeStart > 0 || rawClipDur < sourceDur - 0.1) sliceArgs.push('-t', rawClipDur.toFixed(3));
+      sliceArgs.push('-i', inputPath, '-an');
+      const speedFilter = hasSpeedChange ? `setpts=PTS/${safeSpeed.toFixed(3)},` : '';
+      if (safeEffect === 'boomerang') {
+        sliceArgs.push(
+          '-filter_complex',
+          `[0:v]format=rgba,${speedFilter}setpts=PTS-STARTPTS,split[a][b];[b]reverse,setpts=PTS-STARTPTS[r];[a][r]concat=n=2:v=1[v]`,
+          '-map', '[v]'
+        );
+      } else if (safeEffect === 'reverse') {
+        sliceArgs.push('-vf', `format=rgba,${speedFilter}reverse,setpts=PTS-STARTPTS`);
+      } else if (hasSpeedChange) {
+        sliceArgs.push('-vf', `format=rgba,setpts=PTS/${safeSpeed.toFixed(3)},setpts=PTS-STARTPTS`);
+      } else {
+        sliceArgs.push('-vf', 'format=rgba');
+      }
+      sliceArgs.push('-c:v', 'ffv1', tmpLoopSlice);
       await runFfmpeg(sliceArgs);
       effectiveInput = tmpLoopSlice;
       effectiveStart = 0;
@@ -330,14 +355,16 @@ export async function encodeStickerVisual(
       return fs.statSync(outPath).size;
     };
 
-    let chosen = { fps: DIRECT_ENCODE.fps, quality: DIRECT_ENCODE.quality, bytes: Infinity };
+    const sourceFps = probe.video?.fps > 0 ? Math.max(8, Math.round(probe.video.fps * safeSpeed)) : DIRECT_ENCODE.fps;
+    const directSetting = { fps: Math.min(DIRECT_ENCODE.fps, sourceFps), quality: DIRECT_ENCODE.quality };
+    let chosen = { ...directSetting, bytes: Infinity };
     let encodes = 0;
 
     // Intento directo rápido para clips cortos (<= 6 s)
-    if (targetDur <= SHORT_CLIP_SECONDS && DIRECT_ENCODE.fps * targetDur <= maxFrames) {
+    if (targetDur <= SHORT_CLIP_SECONDS && directSetting.fps * targetDur <= maxFrames) {
       encodes++;
-      const bytes = await encodePass(outputWebpPath, DIRECT_ENCODE);
-      chosen = { ...DIRECT_ENCODE, bytes };
+      const bytes = await encodePass(outputWebpPath, directSetting);
+      chosen = { ...directSetting, bytes };
     }
 
     // Si superó el presupuesto o es un clip largo, muestrear costo por cuadro y planificar
@@ -372,7 +399,7 @@ export async function encodeStickerVisual(
               '-c:v', encoder,
               '-lossless', '0',
               '-q:v', String(q),
-              '-compression_level', String(COMPRESSION_LEVEL),
+              '-compression_level', String(SAMPLE_COMPRESSION_LEVEL),
               '-loop', '0',
               probeWebp
             ]);

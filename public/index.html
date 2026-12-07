@@ -134,6 +134,40 @@
             </div>
           </div>
           <div id="aiChips" class="tenor-chips"></div>
+          <div class="ai-options-row">
+            <div class="ai-opt-group">
+              <span class="ai-opt-label" data-i18n="ai.optType">Visual</span>
+              <div class="seg seg-sm" id="aiVisualTypeSeg" role="radiogroup" data-i18n-attr="aria-label:ai.optType">
+                <button type="button" role="radio" data-value="auto" class="active" aria-checked="true" data-i18n="ai.typeAuto">Auto</button>
+                <button type="button" role="radio" data-value="stickers" aria-checked="false" data-i18n="tenor.stickers">Stickers</button>
+                <button type="button" role="radio" data-value="gifs" aria-checked="false" data-i18n="tenor.gifs">GIFs</button>
+              </div>
+            </div>
+            <div class="ai-opt-group">
+              <span class="ai-opt-label" data-i18n="fit.title">Framing</span>
+              <div class="seg seg-sm" id="aiFitSeg" role="radiogroup" data-i18n-attr="aria-label:fit.title">
+                <button type="button" role="radio" data-value="contain" class="active" aria-checked="true" data-i18n="fit.contain">Whole</button>
+                <button type="button" role="radio" data-value="cover" aria-checked="false" data-i18n="fit.cover">Crop center</button>
+              </div>
+            </div>
+            <div class="ai-opt-group">
+              <span class="ai-opt-label" data-i18n="gif.playback">Playback</span>
+              <div class="seg seg-sm" id="aiEffectSeg" role="radiogroup" data-i18n-attr="aria-label:gif.playback">
+                <button type="button" role="radio" data-value="normal" class="active" aria-checked="true" data-i18n="gif.normal">Normal</button>
+                <button type="button" role="radio" data-value="reverse" aria-checked="false" data-i18n="gif.reverse">Reverse</button>
+                <button type="button" role="radio" data-value="boomerang" aria-checked="false" data-i18n="gif.boomerang">Boomerang</button>
+              </div>
+            </div>
+            <div class="ai-opt-group">
+              <span class="ai-opt-label" data-i18n="gif.speed">Speed</span>
+              <div class="seg seg-sm" id="aiSpeedSeg" role="radiogroup" data-i18n-attr="aria-label:gif.speed">
+                <button type="button" role="radio" data-value="0.75" aria-checked="false">0.75×</button>
+                <button type="button" role="radio" data-value="1" class="active" aria-checked="true">1×</button>
+                <button type="button" role="radio" data-value="1.5" aria-checked="false">1.5×</button>
+                <button type="button" role="radio" data-value="2" aria-checked="false">2×</button>
+              </div>
+            </div>
+          </div>
           <div id="aiProgress" class="progress hidden" aria-live="polite">
             <div class="progress-track"><div class="progress-fill" id="aiFill"></div></div>
             <div class="progress-meta"><span id="aiStage"></span></div>
@@ -197,15 +231,15 @@
         </div>
       </details>
 
-      <!-- Herramienta: buscar e importar stickers de Tenor -->
+      <!-- Herramienta: buscar e importar stickers y GIFs (Tenor / GIPHY) -->
       <details class="yt-tool tenor-tool" id="tenorTool">
         <summary>
           <svg class="icon"><use href="#i-sticker"/></svg>
-          <span data-i18n="tenor.title">Search Tenor stickers</span>
-          <small data-i18n="tenor.badge">Stickers &amp; GIFs</small>
+          <span data-i18n="tenor.title">Search stickers &amp; GIFs</span>
+          <small data-i18n="tenor.badge">Tenor · GIPHY</small>
         </summary>
         <div class="yt-body tenor-body">
-          <p class="hint" data-i18n="tenor.sub">Search transparent stickers or GIFs on Tenor, or paste a tenor.com link. Click one to load it into your sticker.</p>
+          <p class="hint" data-i18n="tenor.sub">Search transparent stickers or GIFs on Tenor or GIPHY, or paste a link. Click one to load it into your sticker.</p>
           <div class="tenor-search-row">
             <div class="search-box">
               <svg class="icon"><use href="#i-search"/></svg>
@@ -217,6 +251,10 @@
             </button>
           </div>
           <div class="tenor-controls">
+            <div class="seg seg-sm" id="visualSourceSeg" role="radiogroup" data-i18n-attr="aria-label:tenor.sourceAria">
+              <button type="button" role="radio" data-value="tenor" class="active" aria-checked="true">Tenor</button>
+              <button type="button" role="radio" data-value="giphy" aria-checked="false">GIPHY</button>
+            </div>
             <div class="seg seg-sm" id="tenorTypeSeg" role="radiogroup" data-i18n-attr="aria-label:tenor.typeAria">
               <button type="button" role="radio" data-value="stickers" class="active" aria-checked="true" data-i18n="tenor.stickers">Stickers</button>
               <button type="button" role="radio" data-value="gifs" aria-checked="false" data-i18n="tenor.gifs">GIFs</button>
@@ -399,6 +437,35 @@
             <button type="button" role="radio" data-value="freeze" aria-checked="false" data-i18n="sync.freeze">Hold the last frame</button>
             <button type="button" role="radio" data-value="trim" aria-checked="false" data-i18n="sync.trim">Cut to the audio</button>
             <button type="button" role="radio" data-value="keep" aria-checked="false" data-i18n="sync.keep">Leave as is</button>
+          </div>
+        </div>
+
+        <!-- Opciones de GIF / animación -->
+        <div id="gifOptsBlock" class="block hidden">
+          <div class="block-head">
+            <h3 data-i18n="gif.title">GIF options</h3>
+            <span class="hint" data-i18n="gif.hint">Speed and playback direction</span>
+          </div>
+          <div class="gif-opts-grid">
+            <div class="gif-opt-col">
+              <span class="ai-opt-label" data-i18n="gif.speed">Speed</span>
+              <div class="seg seg-sm" id="gifSpeedSeg" role="radiogroup" data-i18n-attr="aria-label:gif.speed">
+                <button type="button" role="radio" data-value="0.5" aria-checked="false">0.5×</button>
+                <button type="button" role="radio" data-value="0.75" aria-checked="false">0.75×</button>
+                <button type="button" role="radio" data-value="1" class="active" aria-checked="true">1×</button>
+                <button type="button" role="radio" data-value="1.25" aria-checked="false">1.25×</button>
+                <button type="button" role="radio" data-value="1.5" aria-checked="false">1.5×</button>
+                <button type="button" role="radio" data-value="2" aria-checked="false">2×</button>
+              </div>
+            </div>
+            <div class="gif-opt-col">
+              <span class="ai-opt-label" data-i18n="gif.playback">Playback</span>
+              <div class="seg seg-sm" id="gifEffectSeg" role="radiogroup" data-i18n-attr="aria-label:gif.playback">
+                <button type="button" role="radio" data-value="normal" class="active" aria-checked="true" data-i18n="gif.normal">Normal</button>
+                <button type="button" role="radio" data-value="reverse" aria-checked="false" data-i18n="gif.reverse">Reverse</button>
+                <button type="button" role="radio" data-value="boomerang" aria-checked="false" data-i18n="gif.boomerang">Boomerang</button>
+              </div>
+            </div>
           </div>
         </div>
 
