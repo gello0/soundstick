@@ -86,8 +86,32 @@ export const DEFAULT_SETTINGS = Object.freeze({
   maxStickerKb: 500,
   autoBotSelfChat: false,
   autoBotCommand: '!sticker',
-  language: ''
+  language: '',
+  aiProvider: 'local',
+  aiBaseUrl: '',
+  aiModel: '',
+  aiApiKey: ''
 });
+
+function sanitizeHttpUrl(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return u.toString().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function publicSettings(settings = loadSettings()) {
+  const { aiApiKey, ...rest } = settings;
+  return {
+    ...rest,
+    hasAiApiKey: Boolean(aiApiKey)
+  };
+}
 
 export function loadSettings() {
   ensureDataDirs();
@@ -106,6 +130,16 @@ export function loadSettings() {
 export function saveSettings(patch = {}) {
   ensureDataDirs();
   const current = loadSettings();
+  const aiProvider = ['local', 'gemini', 'openai'].includes(patch.aiProvider)
+    ? patch.aiProvider
+    : current.aiProvider || 'local';
+  const nextApiKey =
+    patch.clearAiApiKey === true
+      ? ''
+      : typeof patch.aiApiKey === 'string' && patch.aiApiKey.trim()
+        ? patch.aiApiKey.trim().slice(0, 512)
+        : current.aiApiKey || '';
+
   const next = {
     packName: truncateText(patch.packName ?? current.packName, 64),
     publisher: truncateText(patch.publisher ?? current.publisher, 64),
@@ -114,7 +148,11 @@ export function saveSettings(patch = {}) {
     maxStickerKb: Math.max(200, Math.min(950, Number(patch.maxStickerKb ?? current.maxStickerKb) || 500)),
     autoBotSelfChat: Boolean(patch.autoBotSelfChat ?? current.autoBotSelfChat),
     autoBotCommand: truncateText(patch.autoBotCommand ?? current.autoBotCommand, 32),
-    language: ['es', 'en'].includes(patch.language) ? patch.language : current.language || ''
+    language: ['es', 'en'].includes(patch.language) ? patch.language : current.language || '',
+    aiProvider,
+    aiBaseUrl: patch.aiBaseUrl !== undefined ? sanitizeHttpUrl(patch.aiBaseUrl) : current.aiBaseUrl || '',
+    aiModel: truncateText(patch.aiModel ?? current.aiModel, 100),
+    aiApiKey: nextApiKey
   };
   if (next.language) setLanguage(next.language);
   fs.writeFileSync(SETTINGS_FILE, JSON.stringify(next, null, 2), 'utf8');

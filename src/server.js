@@ -17,12 +17,28 @@ import { StickerLibrary } from './storage/library.js';
 import { WhatsAppClient } from './whatsapp/client.js';
 import { createRequestHandler } from './api/routes.js';
 
-export function createApp({ autoConnect = false, libraryDir = undefined, tenorFetch = fetch, myinstantsFetch = fetch } = {}) {
+export function createApp({
+  autoConnect = false,
+  libraryDir = undefined,
+  tenorFetch = fetch,
+  myinstantsFetch = fetch,
+  tunaFetch = fetch,
+  wikimediaFetch = fetch,
+  aiFetch = fetch
+} = {}) {
   ensureDataDirs();
   loadSettings(); // aplica el idioma guardado a los mensajes del servidor
   const library = new StickerLibrary(libraryDir);
   const whatsapp = new WhatsAppClient({ library });
-  const router = createRequestHandler({ whatsapp, library, tenorFetch, myinstantsFetch });
+  const router = createRequestHandler({
+    whatsapp,
+    library,
+    tenorFetch,
+    myinstantsFetch,
+    tunaFetch,
+    wikimediaFetch,
+    aiFetch
+  });
   const server = http.createServer(router.handler);
 
   if (autoConnect && whatsapp.hasSavedAuth()) {

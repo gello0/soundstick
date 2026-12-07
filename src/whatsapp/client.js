@@ -25,6 +25,7 @@ import {
   loadSettings
 } from '../config.js';
 import { buildSoundSticker } from '../media/builder.js';
+import { generateAiSticker } from '../media/ai.js';
 import { attachSoundToSticker, installSoundStickerCodec } from './protobuf.js';
 import { sendSoundSticker } from './sender.js';
 import { tr } from '../i18n.js';
@@ -606,10 +607,49 @@ export class WhatsAppClient extends EventEmitter {
 
       const content = unwrapIncomingMessage(msg.message);
       const videoMsg = content?.videoMessage;
-      if (!videoMsg) return;
+      const textMsg = String(content?.conversation || content?.extendedTextMessage?.text || '').trim();
+      const expectedCmd = String(settings.autoBotCommand || '').trim().toLowerCase();
+
+      if (!videoMsg) {
+        const aiMatch = /^!ai\s+(.+)$/i.exec(textMsg);
+        const cmdPrompt =
+          !aiMatch && expectedCmd && textMsg.toLowerCase().startsWith(`${expectedCmd} `)
+            ? textMsg.slice(expectedCmd.length).trim()
+            : '';
+        const aiPrompt = aiMatch ? aiMatch[1].trim() : cmdPrompt;
+        if (!aiPrompt) return;
+
+        this.processedBotIds.add(msg.key.id);
+        if (this.processedBotIds.size > 500) {
+          const first = this.processedBotIds.values().next().value;
+          this.processedBotIds.delete(first);
+        }
+
+        this.log('info', tr(`Auto-Bot IA: creando sticker para "${aiPrompt}"…`, `Auto-Bot AI: creating sticker for "${aiPrompt}"…`));
+        let aiBuilt = null;
+        try {
+          aiBuilt = await generateAiSticker({
+            prompt: aiPrompt,
+            settings,
+            library: this.library
+          });
+          if (this.library) this.emit('library', this.library.list());
+          await this.sendSticker({
+            target: remoteJid,
+            webpPath: aiBuilt.built.webpPath,
+            oggPath: aiBuilt.built.oggPath,
+            seconds: aiBuilt.built.audio.seconds,
+            waveform: aiBuilt.built.audio.waveform,
+            emoji: aiBuilt.built.emoji,
+            quoted: msg
+          });
+        } finally {
+          if (aiBuilt?.built?.workDir) fs.rmSync(aiBuilt.built.workDir, { recursive: true, force: true });
+        }
+        return;
+      }
 
       const caption = String(videoMsg.caption || '').trim().toLowerCase();
-      const expectedCmd = String(settings.autoBotCommand || '').trim().toLowerCase();
       if (expectedCmd && !caption.includes(expectedCmd)) return;
 
       this.processedBotIds.add(msg.key.id);

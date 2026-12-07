@@ -438,3 +438,308 @@ test('HTTP API: Myinstants search & import (with URL validation)', async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('HTTP API: AI suggest, AI auto-generate sound sticker, and masked API key settings', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundstick-ai-'));
+  const sampleWebp = path.join(tmpDir, 'cat.webp');
+  const sampleMp3 = path.join(tmpDir, 'boom.mp3');
+
+  await runFfmpeg([
+    '-f', 'lavfi', '-i', 'testsrc=size=128x128:rate=10:duration=1.2',
+    '-c:v', 'libwebp_anim', '-loop', '0',
+    sampleWebp
+  ]);
+  await runFfmpeg([
+    '-f', 'lavfi', '-i', 'sine=frequency=240:duration=1.2',
+    '-c:a', 'libmp3lame', '-q:a', '4',
+    sampleMp3
+  ]);
+  const webpBytes = fs.readFileSync(sampleWebp);
+  const mp3Bytes = fs.readFileSync(sampleMp3);
+
+  const storePayload = {
+    universal: {
+      search: {
+        'cat-low-stickers': {
+          results: [
+            {
+              id: 'cat1',
+              content_description: 'Shocked Cat',
+              flags: ['sticker'],
+              media_formats: {
+                tinywebp_transparent: { url: 'https://media.tenor.com/a/cat1-t.webp', dims: [128, 128], duration: 1.2 },
+                webp_transparent: { url: 'https://media.tenor.com/a/cat1.webp', dims: [512, 512], duration: 1.2 }
+              }
+            },
+            {
+              id: 'cat2',
+              content_description: 'Surprised Cat 2',
+              flags: ['sticker'],
+              media_formats: {
+                tinywebp_transparent: { url: 'https://media.tenor.com/a/cat2-t.webp', dims: [128, 128], duration: 1.2 },
+                webp_transparent: { url: 'https://media.tenor.com/a/cat2.webp', dims: [512, 512], duration: 1.2 }
+              }
+            }
+          ]
+        }
+      }
+    }
+  };
+  const tenorHtml = `<!doctype html><script id="store-cache" type="text/x-cache">${JSON.stringify(storePayload)}</script>`;
+
+  const tenorFetch = async (u) => {
+    const s = String(u);
+    if (s.startsWith('https://tenor.com/')) return new Response(tenorHtml, { status: 200 });
+    if (s.startsWith('https://media.tenor.com/')) {
+      return new Response(webpBytes, { status: 200, headers: { 'Content-Type': 'image/webp' } });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const myinstantsFetch = async (u) => {
+    const s = String(u);
+    if (s.includes('/api/v1/instants/')) {
+      return new Response(
+        JSON.stringify({
+          results: [
+            { name: 'Vine Boom', slug: 'vine-boom', sound: 'https://www.myinstants.com/media/sounds/vine-boom.mp3', color: 'FF0000' },
+            { name: 'Boom 2', slug: 'boom-2', sound: 'https://www.myinstants.com/media/sounds/boom-2.mp3', color: '00FF00' }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (s.startsWith('https://www.myinstants.com/media/sounds/')) {
+      return new Response(mp3Bytes, { status: 200, headers: { 'Content-Type': 'audio/mpeg' } });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const aiFetch = async (u, init = {}) => {
+    if (String(u).includes('generativelanguage.googleapis.com') && init.headers?.['x-goog-api-key'] === 'gemini-test-key') {
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ error: { message: 'Invalid API key' } }), { status: 403 });
+  };
+
+  const emptyTunaFetch = async () => new Response(JSON.stringify({ items: [] }), { status: 200 });
+  const emptyWikimediaFetch = async () => new Response(JSON.stringify({ query: { pages: {} } }), { status: 200 });
+
+  const app = createApp({
+    autoConnect: false,
+    libraryDir: path.join(tmpDir, 'library'),
+    tenorFetch,
+    myinstantsFetch,
+    tunaFetch: emptyTunaFetch,
+    wikimediaFetch: emptyWikimediaFetch,
+    aiFetch
+  });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const { port } = app.server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1. Settings hides raw aiApiKey and exposes hasAiApiKey
+    const saveRes = await fetch(`${base}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aiProvider: 'local', aiApiKey: 'super-secret-test-key' })
+    });
+    assert.equal(saveRes.status, 200);
+    const savedSettings = (await saveRes.json()).settings;
+    assert.equal(savedSettings.hasAiApiKey, true);
+    assert.equal(savedSettings.aiApiKey, undefined);
+
+    // Clear key cleanly
+    const clearRes = await fetch(`${base}/api/settings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clearAiApiKey: true })
+    });
+    assert.equal((await clearRes.json()).settings.hasAiApiKey, false);
+
+    // Test Gemini connection (missing key -> 400, valid key -> 200)
+    const missingKeyRes = await fetch(`${base}/api/ai/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aiProvider: 'gemini', aiApiKey: '' })
+    });
+    assert.equal(missingKeyRes.status, 400);
+
+    const okKeyRes = await fetch(`${base}/api/ai/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aiProvider: 'gemini', aiModel: 'gemini-2.5-flash', aiApiKey: 'gemini-test-key' })
+    });
+    assert.equal(okKeyRes.status, 200);
+    const okKeyJson = await okKeyRes.json();
+    assert.equal(okKeyJson.ok, true);
+    assert.equal(okKeyJson.provider, 'gemini');
+
+    // 2. AI suggest finds visual + sound candidates
+    const sugRes = await fetch(`${base}/api/ai/suggest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'shocked cat with vine boom' })
+    });
+    assert.equal(sugRes.status, 200);
+    const sug = await sugRes.json();
+    assert.equal(sug.ok, true);
+    assert.equal(sug.visual.id, 'cat1');
+    assert.equal(sug.sound.slug, 'vine-boom');
+
+    // 3. AI generate builds full sticker automatically and respects exclusions for remix
+    const genRes = await fetch(`${base}/api/ai/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'shocked cat with vine boom', progressId: 'ai_prog_1' })
+    });
+    assert.equal(genRes.status, 200);
+    const gen = await genRes.json();
+    assert.equal(gen.ok, true);
+    assert.ok(gen.sticker?.id);
+    assert.equal(gen.visual.id, 'cat1');
+    assert.equal(gen.sound.slug, 'vine-boom');
+    assert.equal(gen.sticker.verified.exifSoundSha256Match, true);
+
+    const remixRes = await fetch(`${base}/api/ai/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: 'shocked cat with vine boom',
+        excludeVisualIds: ['cat1'],
+        excludeSoundSlugs: ['vine-boom']
+      })
+    });
+    assert.equal(remixRes.status, 200);
+    const remix = await remixRes.json();
+    assert.equal(remix.visual.id, 'cat2');
+    assert.equal(remix.sound.slug, 'boom-2');
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('HTTP API: Voicemod Tuna & Wikimedia Commons sound search & import', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundstick-extra-audio-'));
+  const sampleMp3 = path.join(tmpDir, 'tuna.mp3');
+  const sampleOgg = path.join(tmpDir, 'wiki.ogg');
+
+  await runFfmpeg(['-f', 'lavfi', '-i', 'sine=frequency=300:duration=0.8', '-c:a', 'libmp3lame', '-q:a', '4', sampleMp3]);
+  await runFfmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.8', '-c:a', 'libopus', sampleOgg]);
+  const mp3Bytes = fs.readFileSync(sampleMp3);
+  const oggBytes = fs.readFileSync(sampleOgg);
+
+  const tunaFetch = async (u) => {
+    const s = String(u);
+    if (s.includes('tuna-api.voicemod.net/v1/sounds/search')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: '9ef725ef-23ad-48b1-ad9e-eac090ce84bd',
+              title: 'Airhorn Blast',
+              category: 'memes',
+              dmca: false,
+              properties: { duration: 800 },
+              path: 'https://us-tuna-sounds-files.voicemod.net/airhorn.mp3'
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (s === 'https://us-tuna-sounds-files.voicemod.net/airhorn.mp3') {
+      return new Response(mp3Bytes, { status: 200, headers: { 'Content-Type': 'audio/mpeg' } });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const wikimediaFetch = async (u) => {
+    const s = String(u);
+    if (s.includes('commons.wikimedia.org/w/api.php')) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: {
+              '42': {
+                pageid: 42,
+                index: 1,
+                title: 'File:Cat_meow.ogg',
+                imageinfo: [
+                  {
+                    url: 'https://upload.wikimedia.org/wikipedia/commons/0/0c/Cat_meow.ogg?utm_source=test',
+                    size: oggBytes.length
+                  }
+                ]
+              }
+            }
+          }
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (s === 'https://upload.wikimedia.org/wikipedia/commons/0/0c/Cat_meow.ogg') {
+      return new Response(oggBytes, { status: 200, headers: { 'Content-Type': 'audio/ogg' } });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const app = createApp({
+    autoConnect: false,
+    libraryDir: path.join(tmpDir, 'library'),
+    tunaFetch,
+    wikimediaFetch
+  });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const { port } = app.server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const tSearch = await fetch(`${base}/api/tuna/search?q=airhorn`);
+    assert.equal(tSearch.status, 200);
+    const tJson = await tSearch.json();
+    assert.equal(tJson.source, 'tuna');
+    assert.equal(tJson.items.length, 1);
+    assert.equal(tJson.items[0].name, 'Airhorn Blast');
+
+    const tImport = await fetch(`${base}/api/tuna/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: tJson.items[0].soundUrl, title: tJson.items[0].name })
+    });
+    assert.equal(tImport.status, 200);
+    assert.equal(decodeURIComponent(tImport.headers.get('x-file-name')), 'airhorn-blast.mp3');
+    assert.deepEqual(Buffer.from(await tImport.arrayBuffer()), mp3Bytes);
+
+    const wSearch = await fetch(`${base}/api/wikimedia/search?q=cat%20meow`);
+    assert.equal(wSearch.status, 200);
+    const wJson = await wSearch.json();
+    assert.equal(wJson.source, 'wikimedia');
+    assert.equal(wJson.items.length, 1);
+    assert.equal(wJson.items[0].name, 'Cat meow');
+
+    const wImport = await fetch(`${base}/api/wikimedia/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: wJson.items[0].soundUrl, title: wJson.items[0].name })
+    });
+    assert.equal(wImport.status, 200);
+    assert.equal(decodeURIComponent(wImport.headers.get('x-file-name')), 'cat-meow.ogg');
+    assert.deepEqual(Buffer.from(await wImport.arrayBuffer()), oggBytes);
+
+    const badTuna = await fetch(`${base}/api/tuna/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://evil.example/airhorn.mp3' })
+    });
+    assert.equal(badTuna.status, 400);
+  } finally {
+    await app.stop();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

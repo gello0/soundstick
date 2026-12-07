@@ -59,6 +59,7 @@
     <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></symbol>
     <symbol id="i-sticker" viewBox="0 0 24 24"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10.5L21 15.5V5a2 2 0 0 0-2-2z"/><path d="M15 21v-4a2 2 0 0 1 2-2h4"/><path d="M9 10h.01M15 10h.01M9.5 14a3.5 3.5 0 0 0 5 0"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6z"/><path d="M5 16l.8 2.2L8 19l-2.2.8L5 22l-.8-2.2L2 19l2.2-.8z"/><path d="M19 3l.7 1.8L21.5 5.5l-1.8.7L19 8l-.7-1.8-1.8-.7 1.8-.7z"/></symbol>
     <symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l-5-5 5-5M5 12h11"/></symbol>
   </svg>
 
@@ -112,6 +113,49 @@
         <button type="button" class="mode-opt" role="radio" aria-checked="false" data-mode="anim-audio" data-i18n="mode.animAudio">GIF + other audio</button>
       </div>
       <p id="modeHelp" class="mode-help"></p>
+
+      <!-- Herramienta: creador automático con IA (Tenor + Myinstants) -->
+      <details class="yt-tool ai-tool" id="aiTool" open>
+        <summary>
+          <svg class="icon"><use href="#i-sparkles"/></svg>
+          <span data-i18n="ai.title">AI Sticker Maker</span>
+          <small data-i18n="ai.badge">Auto-find &amp; build</small>
+        </summary>
+        <div class="yt-body ai-body">
+          <p class="hint" data-i18n="ai.sub">Describe the sticker and sound you want. SoundStick finds a matching Tenor sticker and Myinstants sound and builds it automatically.</p>
+          <div class="ai-prompt-row">
+            <input id="aiPrompt" type="text" spellcheck="true" autocomplete="off" data-i18n-attr="placeholder:ai.promptPh" />
+            <div class="btn-row">
+              <button type="button" class="btn btn-primary btn-sm" id="btnAiGenerate">
+                <svg class="icon"><use href="#i-sparkles"/></svg>
+                <span data-i18n="ai.generate">Auto-make</span>
+              </button>
+              <button type="button" class="btn btn-soft btn-sm" id="btnAiFind" data-i18n="ai.find">Find in editor</button>
+            </div>
+          </div>
+          <div id="aiChips" class="tenor-chips"></div>
+          <div id="aiProgress" class="progress hidden" aria-live="polite">
+            <div class="progress-track"><div class="progress-fill" id="aiFill"></div></div>
+            <div class="progress-meta"><span id="aiStage"></span></div>
+          </div>
+          <div id="aiPicked" class="ai-picked hidden">
+            <img id="aiPickedThumb" class="ai-picked-thumb checkerboard" alt="" />
+            <div class="ai-picked-meta">
+              <strong id="aiPickedTitle"></strong>
+              <span id="aiPickedPair" class="hint"></span>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ghost btn-sm" id="btnAiRemix" data-i18n="ai.remix">Try another</button>
+              <button type="button" class="btn btn-soft btn-sm" id="btnAiEdit" data-i18n="ai.edit">Edit in studio</button>
+            </div>
+          </div>
+          <div id="aiResult" class="notice hidden" role="status"></div>
+          <div class="ai-engine-bar">
+            <span id="aiEngineStatus" class="hint"></span>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnAiConfig"></button>
+          </div>
+        </div>
+      </details>
 
       <!-- Herramienta: descargar de YouTube como MP4 o MP3 -->
       <details class="yt-tool" id="ytTool">
@@ -184,15 +228,15 @@
         </div>
       </details>
 
-      <!-- Herramienta: buscar e importar sonidos de Myinstants -->
+      <!-- Herramienta: buscar e importar sonidos (Myinstants, Voicemod Tuna, Wikimedia) -->
       <details class="yt-tool mi-tool" id="miTool">
         <summary>
           <svg class="icon"><use href="#i-volume"/></svg>
-          <span data-i18n="mi.title">Search Myinstants sounds</span>
-          <small data-i18n="mi.badge">Sound buttons</small>
+          <span data-i18n="mi.title">Search sound effects</span>
+          <small data-i18n="mi.badge">Myinstants · Tuna · Wikimedia</small>
         </summary>
         <div class="yt-body mi-body">
-          <p class="hint" data-i18n="mi.sub">Search meme sound buttons on Myinstants, preview them, or paste a myinstants.com link.</p>
+          <p class="hint" data-i18n="mi.sub">Search meme sound buttons and sound effects, preview them, or paste a Myinstants, Tuna, or Wikimedia Commons link.</p>
           <div class="tenor-search-row">
             <div class="search-box">
               <svg class="icon"><use href="#i-search"/></svg>
@@ -203,7 +247,14 @@
               <span data-i18n="tenor.search">Search</span>
             </button>
           </div>
-          <div id="miChips" class="tenor-chips"></div>
+          <div class="tenor-controls">
+            <div class="seg seg-sm" id="soundSourceSeg" role="radiogroup" data-i18n-attr="aria-label:mi.sourceAria">
+              <button type="button" role="radio" data-value="myinstants" class="active" aria-checked="true">Myinstants</button>
+              <button type="button" role="radio" data-value="tuna">Voicemod Tuna</button>
+              <button type="button" role="radio" data-value="wikimedia">Wikimedia SFX</button>
+            </div>
+            <div id="miChips" class="tenor-chips"></div>
+          </div>
           <div id="miGrid" class="mi-grid hidden" role="list"></div>
           <div id="miResult" class="notice hidden" role="status"></div>
         </div>
@@ -668,6 +719,42 @@
             </label>
           </div>
           <p class="hint" data-i18n-html="settings.botTip.html">Tip: add <code>square</code> to the caption.</p>
+        </section>
+
+        <section class="settings-section">
+          <h4 data-i18n="settings.ai">AI Sticker Maker (optional)</h4>
+          <p class="hint" data-i18n="settings.aiHint">Works out of the box with the built-in smart matcher. Optionally connect Gemini, OpenAI, or local Ollama for even better prompt understanding.</p>
+          <div class="grid-2">
+            <label class="field">
+              <span data-i18n="settings.aiProvider">Provider</span>
+              <select id="cfgAiProvider">
+                <option value="local" data-i18n="settings.aiLocal">Built-in smart matcher (no key)</option>
+                <option value="gemini" data-i18n="settings.aiGemini">Google Gemini</option>
+                <option value="openai" data-i18n="settings.aiOpenai">OpenAI / Compatible / Ollama</option>
+              </select>
+            </label>
+            <label class="field" id="cfgAiModelWrap">
+              <span data-i18n="settings.aiModel">Model</span>
+              <input id="cfgAiModel" type="text" maxlength="100" placeholder="gemini-2.5-flash" />
+            </label>
+            <label class="field hidden" id="cfgAiBaseUrlWrap">
+              <span data-i18n="settings.aiBaseUrl">API Base URL</span>
+              <input id="cfgAiBaseUrl" type="url" placeholder="https://api.openai.com/v1" />
+            </label>
+            <label class="field hidden" id="cfgAiKeyWrap">
+              <span>
+                <span data-i18n="settings.aiKey">API Key</span>
+                <small id="cfgAiKeyStatus" class="hidden" data-i18n="settings.aiKeySaved">(saved)</small>
+              </span>
+              <div class="ai-key-row">
+                <input id="cfgAiApiKey" type="password" autocomplete="off" data-i18n-attr="placeholder:settings.aiKeyPh" />
+                <button type="button" class="btn btn-soft btn-sm hidden" id="btnTestAi" data-i18n="settings.aiTest">Test</button>
+                <button type="button" class="btn btn-ghost btn-sm hidden" id="btnClearAiKey" data-i18n="common.remove">Remove</button>
+              </div>
+            </label>
+          </div>
+          <p id="cfgGeminiHelp" class="hint hidden" data-i18n-html="settings.aiGeminiHelp.html">Get a Gemini API key in <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. Stored only on this computer.</p>
+          <div id="aiTestResult" class="notice hidden" role="status"></div>
         </section>
 
         <div class="dialog-actions">

@@ -33,7 +33,17 @@
     initialized: false,
     rec: null,
     tenor: { type: 'stickers', searching: false, importingId: null, items: [], suggestions: [] },
-    mi: { searching: false, importingSlug: null, playingSlug: null, items: [], audio: null }
+    mi: { source: 'myinstants', searching: false, importingSlug: null, playingSlug: null, items: [], audio: null },
+    ai: {
+      busy: false,
+      id: null,
+      variant: 0,
+      lastPrompt: '',
+      lastPick: null,
+      excludeVisualIds: [],
+      excludeSoundSlugs: [],
+      clearKey: false
+    }
   };
 
   const round1 = (v) => Math.round(Number(v) * 10) / 10;
@@ -1042,6 +1052,25 @@
     }
     if (MI_LINK.test(text.trim())) {
       e.preventDefault();
+      setSoundSource('myinstants');
+      $('miTool').open = true;
+      $('miQuery').value = text.trim();
+      $('miQuery').focus();
+      void searchMyinstantsSounds();
+      return;
+    }
+    if (TUNA_LINK.test(text.trim())) {
+      e.preventDefault();
+      setSoundSource('tuna');
+      $('miTool').open = true;
+      $('miQuery').value = text.trim();
+      $('miQuery').focus();
+      void searchMyinstantsSounds();
+      return;
+    }
+    if (WIKIMEDIA_LINK.test(text.trim())) {
+      e.preventDefault();
+      setSoundSource('wikimedia');
       $('miTool').open = true;
       $('miQuery').value = text.trim();
       $('miQuery').focus();
@@ -1173,6 +1202,262 @@
     $('volumeOut').textContent = fmtPct(Math.round(Number($('volume').value) * 100));
   }
   $('volume').addEventListener('input', renderVolume);
+
+  // =========================================================================
+  // Herramienta: creador automático con IA (Tenor + Myinstants)
+  // =========================================================================
+  function setAiProgress(pct, label) {
+    $('aiFill').style.transform = `scaleX(${Math.max(2, Math.min(100, pct)) / 100})`;
+    $('aiStage').textContent = label || '';
+  }
+
+  function renderAiChips() {
+    const box = $('aiChips');
+    const chips = t('ai.defaultChips')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    box.replaceChildren(
+      ...chips.map((label) => {
+        const btn = el('button', { type: 'button', className: 'tenor-chip', textContent: label });
+        btn.addEventListener('click', () => {
+          $('aiPrompt').value = label;
+          $('aiPrompt').focus();
+        });
+        return btn;
+      })
+    );
+  }
+
+  function renderAiPicked() {
+    const pick = state.ai.lastPick;
+    $('aiPicked').classList.toggle('hidden', !pick);
+    if (!pick) return;
+    $('aiPickedThumb').src = pick.visual.previewUrl;
+    const sourceLabel =
+      pick.aiSource === 'gemini'
+        ? t('ai.sourceGemini')
+        : pick.aiSource === 'openai'
+          ? t('ai.sourceOpenai')
+          : t('ai.sourceLocal');
+    $('aiPickedTitle').textContent = `${pick.plan?.emoji || '🔊'} ${pick.plan?.title || pick.prompt} · ${sourceLabel}`;
+    $('aiPickedPair').textContent = t('ai.pair', {
+      visual: pick.visual.title,
+      sound: pick.sound.name
+    });
+  }
+
+  function renderAiEngineBar() {
+    const cfg = state.settings || {};
+    const provider = cfg.aiProvider || 'local';
+    if (provider === 'gemini' && cfg.hasAiApiKey) {
+      $('aiEngineStatus').textContent = t('ai.engineGemini', { model: cfg.aiModel || 'gemini-2.5-flash' });
+      $('btnAiConfig').textContent = t('ai.aiSettings');
+    } else if (provider === 'openai' && (cfg.hasAiApiKey || cfg.aiBaseUrl)) {
+      $('aiEngineStatus').textContent = t('ai.engineOpenai', { model: cfg.aiModel || 'gpt-4o-mini' });
+      $('btnAiConfig').textContent = t('ai.aiSettings');
+    } else {
+      $('aiEngineStatus').textContent = t('ai.engineLocal');
+      $('btnAiConfig').textContent = t('ai.useGemini');
+    }
+  }
+
+  async function loadPairIntoEditor(visual, sound, plan) {
+    const [visRes, sndRes] = await Promise.all([
+      fetch('/api/tenor/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: visual.importUrl, title: visual.title })
+      }),
+      fetch(importSoundEndpoint(sound.source), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: sound.soundUrl, title: sound.name })
+      })
+    ]);
+    if (!visRes.ok) throw new Error(t('http.error', { status: visRes.status }));
+    if (!sndRes.ok) throw new Error(t('http.error', { status: sndRes.status }));
+
+    const [visBlob, sndBlob] = await Promise.all([visRes.blob(), sndRes.blob()]);
+    const visName = decodeURIComponent(visRes.headers.get('X-File-Name') || visual.fileName || 'sticker.webp');
+    const sndName = decodeURIComponent(sndRes.headers.get('X-File-Name') || sound.fileName || 'sound.mp3');
+
+    const visFile = new File([visBlob], visName, { type: visBlob.type || visual.mimeType || 'image/webp' });
+    const sndFile = new File([sndBlob], sndName, { type: sndBlob.type || sound.mimeType || 'audio/mpeg' });
+
+    setMode(visual.isStatic ? 'image-audio' : 'anim-audio');
+    if (plan?.fitMode) {
+      setSeg($('fitSeg'), plan.fitMode);
+      state.fit = plan.fitMode;
+      $('frameStage').dataset.fit = plan.fitMode;
+    }
+    if (plan?.syncMode) {
+      setSeg($('syncSeg'), plan.syncMode);
+      state.sync = plan.syncMode;
+    }
+    if (plan?.emoji) $('emoji').value = plan.emoji;
+
+    void loadVisual(visFile);
+    void loadAudio(sndFile);
+    if (plan?.title) {
+      $('stickerTitle').value = plan.title.slice(0, 60);
+      state.titleAuto = false;
+    }
+  }
+
+  function setAiBusy(on, button, label) {
+    state.ai.busy = on;
+    $('btnAiGenerate').disabled = on;
+    $('btnAiFind').disabled = on;
+    $('btnAiRemix').disabled = on;
+    $('btnAiEdit').disabled = on;
+    if (button) setBusy(button, on, label);
+    $('aiProgress').classList.toggle('hidden', !on);
+  }
+
+  async function runAiGenerate({ remix = false } = {}) {
+    if (state.ai.busy) return;
+    const prompt = $('aiPrompt').value.trim();
+    hideNotice($('aiResult'));
+    if (!prompt) {
+      showNotice($('aiResult'), { type: 'error', text: t('ai.needPrompt') });
+      $('aiPrompt').focus();
+      return;
+    }
+    if (!state.ffmpegOk) {
+      showNotice($('aiResult'), { type: 'error', text: t('validate.ffmpeg') });
+      return;
+    }
+
+    if (!remix || prompt !== state.ai.lastPrompt) {
+      state.ai.variant = 0;
+      state.ai.excludeVisualIds = [];
+      state.ai.excludeSoundSlugs = [];
+      state.ai.lastPrompt = prompt;
+    } else {
+      state.ai.variant += 1;
+    }
+
+    const progressId = randomId();
+    state.ai.id = progressId;
+    const btn = remix ? $('btnAiRemix') : $('btnAiGenerate');
+    setAiBusy(true, btn, t('ai.generating'));
+    setAiProgress(4, t('ai.starting'));
+
+    try {
+      const data = await postJson('/api/ai/generate', {
+        prompt,
+        progressId,
+        variant: state.ai.variant,
+        excludeVisualIds: state.ai.excludeVisualIds,
+        excludeSoundSlugs: state.ai.excludeSoundSlugs
+      });
+
+      state.ai.lastPick = data;
+      if (data.visual?.id) state.ai.excludeVisualIds.push(data.visual.id);
+      if (data.sound?.slug) state.ai.excludeSoundSlugs.push(data.sound.slug);
+
+      if (Array.isArray(data.visualCandidates)) {
+        state.tenor.items = data.visualCandidates;
+        renderTenorGrid();
+      }
+      if (Array.isArray(data.soundCandidates)) {
+        state.mi.items = data.soundCandidates;
+        renderMiGrid();
+      }
+
+      setAiProgress(100, t('build.done'));
+      renderAiPicked();
+      if (data.sticker) {
+        if (!state.library.some((i) => i.id === data.sticker.id)) state.library.unshift(data.sticker);
+        renderLibrary();
+        selectSticker(data.sticker, { scroll: true });
+      }
+      const note = data.usedFallback ? t('ai.fallbackNote') : '';
+      showNotice($('aiResult'), { type: 'ok', text: `${t('ai.ready')}${note}` });
+      toast(t('ai.ready'));
+    } catch (err) {
+      showNotice($('aiResult'), { type: 'error', text: err.message });
+    } finally {
+      state.ai.id = null;
+      setAiBusy(false, btn);
+    }
+  }
+
+  async function runAiFind() {
+    if (state.ai.busy) return;
+    const prompt = $('aiPrompt').value.trim();
+    hideNotice($('aiResult'));
+    if (!prompt) {
+      showNotice($('aiResult'), { type: 'error', text: t('ai.needPrompt') });
+      $('aiPrompt').focus();
+      return;
+    }
+
+    const btn = $('btnAiFind');
+    setAiBusy(true, btn, t('ai.finding'));
+    setAiProgress(20, t('ai.starting'));
+
+    try {
+      const data = await postJson('/api/ai/suggest', { prompt });
+      state.ai.lastPrompt = prompt;
+      state.ai.lastPick = data;
+      if (Array.isArray(data.visualCandidates)) {
+        state.tenor.items = data.visualCandidates;
+        renderTenorGrid();
+      }
+      if (Array.isArray(data.soundCandidates)) {
+        state.mi.items = data.soundCandidates;
+        renderMiGrid();
+      }
+      renderAiPicked();
+      await loadPairIntoEditor(data.visual, data.sound, data.plan);
+      showNotice($('aiResult'), {
+        type: 'ok',
+        text: t('ai.loadedEditor', { visual: data.visual.title, sound: data.sound.name })
+      });
+    } catch (err) {
+      showNotice($('aiResult'), { type: 'error', text: err.message });
+    } finally {
+      setAiBusy(false, btn);
+    }
+  }
+
+  $('btnAiGenerate').addEventListener('click', () => void runAiGenerate({ remix: false }));
+  $('btnAiRemix').addEventListener('click', () => void runAiGenerate({ remix: true }));
+  $('btnAiFind').addEventListener('click', () => void runAiFind());
+  $('btnAiEdit').addEventListener('click', async () => {
+    const pick = state.ai.lastPick;
+    if (!pick || state.ai.busy) return;
+    const btn = $('btnAiEdit');
+    setAiBusy(true, btn, t('ai.finding'));
+    try {
+      await loadPairIntoEditor(pick.visual, pick.sound, pick.plan);
+      toast(t('ai.loadedEditor', { visual: pick.visual.title, sound: pick.sound.name }));
+    } catch (err) {
+      showNotice($('aiResult'), { type: 'error', text: err.message });
+    } finally {
+      setAiBusy(false, btn);
+    }
+  });
+  $('aiPrompt').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    void runAiGenerate({ remix: false });
+  });
+  $('btnAiConfig').addEventListener('click', () => {
+    fillSettingsForm();
+    $('settingsSaved').classList.add('hidden');
+    if ($('cfgAiProvider').value === 'local') {
+      $('cfgAiProvider').value = 'gemini';
+      updateAiSettingsVisibility();
+    }
+    openDialog($('settingsDialog'));
+    renderLogs();
+    $('cfgAiApiKey').focus();
+  });
+  renderAiChips();
+  renderAiEngineBar();
 
   // =========================================================================
   // Herramienta: descargar de YouTube (MP4 / MP3)
@@ -1402,9 +1687,35 @@
   renderTenorSuggestions();
 
   // =========================================================================
-  // Herramienta: buscar e importar sonidos de Myinstants
+  // Herramienta: buscar e importar sonidos (Myinstants / Voicemod Tuna / Wikimedia)
   // =========================================================================
   const MI_LINK = /^https?:\/\/(www\.)?myinstants\.com\/\S+$/i;
+  const TUNA_LINK = /^https?:\/\/tuna\.voicemod\.net\/sound\/\S+$/i;
+  const WIKIMEDIA_LINK = /^https?:\/\/commons\.wikimedia\.org\/wiki\/File:\S+$/i;
+
+  function importSoundEndpoint(source) {
+    if (source === 'tuna') return '/api/tuna/import';
+    if (source === 'wikimedia') return '/api/wikimedia/import';
+    return '/api/myinstants/import';
+  }
+
+  function searchSoundEndpoint(source) {
+    if (source === 'tuna') return '/api/tuna/search';
+    if (source === 'wikimedia') return '/api/wikimedia/search';
+    return '/api/myinstants/search';
+  }
+
+  function soundSourceLabel(source) {
+    if (source === 'tuna') return 'Tuna';
+    if (source === 'wikimedia') return 'Wikimedia';
+    return 'Myinstants';
+  }
+
+  function setSoundSource(source) {
+    const next = ['myinstants', 'tuna', 'wikimedia'].includes(source) ? source : 'myinstants';
+    state.mi.source = next;
+    setSeg($('soundSourceSeg'), next);
+  }
 
   function stopMiPreview() {
     if (state.mi.audio) {
@@ -1476,13 +1787,18 @@
           {
             type: 'button',
             className: 'mi-pad',
-            style: `--mi-color: ${item.color}`,
+            style: `--mi-color: ${item.color || (item.source === 'tuna' ? '#1971c2' : item.source === 'wikimedia' ? '#2f9e44' : '#e03131')}`,
             title: playing ? t('mi.stopTitle', { name: item.name }) : t('mi.playTitle', { name: item.name }),
             'aria-label': playing ? t('mi.stopTitle', { name: item.name }) : t('mi.playTitle', { name: item.name })
           },
           icon(playing ? 'stop' : 'play')
         );
         padBtn.addEventListener('click', () => toggleMiPreview(item));
+
+        const subParts = [];
+        if (item.source && item.source !== 'myinstants') subParts.push(soundSourceLabel(item.source));
+        if (item.durationSec > 0) subParts.push(fmtSec(item.durationSec));
+        const subText = subParts.join(' · ');
 
         const useBtn = el(
           'button',
@@ -1499,7 +1815,12 @@
           'div',
           { className: 'mi-card', role: 'listitem' },
           padBtn,
-          el('span', { className: 'mi-name', textContent: item.name, title: item.name }),
+          el(
+            'div',
+            { className: 'mi-info' },
+            el('span', { className: 'mi-name', textContent: item.name, title: item.name }),
+            subText ? el('span', { className: 'mi-sub', textContent: subText }) : null
+          ),
           useBtn
         );
       })
@@ -1516,11 +1837,11 @@
     setBusy(btn, true, t('tenor.searching'));
     try {
       const params = new URLSearchParams({ q: query, limit: '30' });
-      const data = await api(`/api/myinstants/search?${params.toString()}`);
+      const data = await api(`${searchSoundEndpoint(state.mi.source)}?${params.toString()}`);
       state.mi.items = Array.isArray(data.items) ? data.items : [];
       renderMiGrid();
       if (!state.mi.items.length) {
-        showNotice($('miResult'), { type: 'warn', text: t('mi.empty', { q: query || 'Myinstants' }) });
+        showNotice($('miResult'), { type: 'warn', text: t('mi.empty', { q: query || soundSourceLabel(state.mi.source) }) });
       }
     } catch (err) {
       showNotice($('miResult'), { type: 'error', text: err.message });
@@ -1537,7 +1858,7 @@
     renderMiGrid();
     showNotice($('miResult'), { type: 'ok', text: t('mi.using') });
     try {
-      const res = await fetch('/api/myinstants/import', {
+      const res = await fetch(importSoundEndpoint(item.source || state.mi.source), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: item.soundUrl, title: item.name })
@@ -1564,6 +1885,14 @@
     if (e.key !== 'Enter') return;
     e.preventDefault();
     void searchMyinstantsSounds();
+  });
+  $('soundSourceSeg').querySelectorAll('button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.value;
+      if (state.mi.source === next) return;
+      setSoundSource(next);
+      if ($('miTool').open) void searchMyinstantsSounds();
+    });
   });
   $('miTool').addEventListener('toggle', () => {
     if ($('miTool').open && !state.mi.items.length && !state.mi.searching) {
@@ -2262,6 +2591,20 @@
       $('stereo').checked = Boolean(cfg.stereo);
       $('maxStickerKb').value = cfg.maxStickerKb || 500;
     }
+    renderAiEngineBar();
+  }
+
+  function updateAiSettingsVisibility() {
+    const provider = $('cfgAiProvider').value;
+    const isLlm = provider !== 'local';
+    $('cfgAiModelWrap').classList.toggle('hidden', !isLlm);
+    $('cfgAiBaseUrlWrap').classList.toggle('hidden', provider !== 'openai');
+    $('cfgAiKeyWrap').classList.toggle('hidden', !isLlm);
+    $('btnTestAi').classList.toggle('hidden', !isLlm);
+    $('cfgGeminiHelp').classList.toggle('hidden', provider !== 'gemini');
+    hideNotice($('aiTestResult'));
+    if (provider === 'gemini') $('cfgAiModel').placeholder = 'gemini-2.5-flash';
+    else if (provider === 'openai') $('cfgAiModel').placeholder = 'gpt-4o-mini';
   }
 
   function fillSettingsForm() {
@@ -2273,7 +2616,45 @@
     $('cfgStereo').checked = Boolean(cfg.stereo);
     $('cfgAutoBot').checked = Boolean(cfg.autoBotSelfChat);
     $('cfgAutoBotCmd').value = cfg.autoBotCommand ?? '!sticker';
+    $('cfgAiProvider').value = cfg.aiProvider || 'local';
+    $('cfgAiModel').value = cfg.aiModel || '';
+    $('cfgAiBaseUrl').value = cfg.aiBaseUrl || '';
+    $('cfgAiApiKey').value = '';
+    state.ai.clearKey = false;
+    const hasKey = Boolean(cfg.hasAiApiKey);
+    $('cfgAiKeyStatus').classList.toggle('hidden', !hasKey);
+    $('btnClearAiKey').classList.toggle('hidden', !hasKey);
+    updateAiSettingsVisibility();
   }
+
+  $('cfgAiProvider').addEventListener('change', updateAiSettingsVisibility);
+  $('btnTestAi').addEventListener('click', async () => {
+    const btn = $('btnTestAi');
+    setBusy(btn, true, t('settings.aiTesting'));
+    hideNotice($('aiTestResult'));
+    try {
+      const res = await postJson('/api/ai/test', {
+        aiProvider: $('cfgAiProvider').value,
+        aiModel: $('cfgAiModel').value,
+        aiBaseUrl: $('cfgAiBaseUrl').value,
+        aiApiKey: $('cfgAiApiKey').value
+      });
+      showNotice($('aiTestResult'), {
+        type: 'ok',
+        text: t('settings.aiTestOk', { provider: res.provider, model: res.model })
+      });
+    } catch (err) {
+      showNotice($('aiTestResult'), { type: 'error', text: err.message });
+    } finally {
+      setBusy(btn, false);
+    }
+  });
+  $('btnClearAiKey').addEventListener('click', () => {
+    state.ai.clearKey = true;
+    $('cfgAiApiKey').value = '';
+    $('cfgAiKeyStatus').classList.add('hidden');
+    $('btnClearAiKey').classList.add('hidden');
+  });
 
   function renderLogs() {
     const box = $('activityLog');
@@ -2307,7 +2688,12 @@
         maxStickerKb: Number($('cfgMaxKb').value) || 500,
         stereo: $('cfgStereo').checked,
         autoBotSelfChat: $('cfgAutoBot').checked,
-        autoBotCommand: $('cfgAutoBotCmd').value
+        autoBotCommand: $('cfgAutoBotCmd').value,
+        aiProvider: $('cfgAiProvider').value,
+        aiModel: $('cfgAiModel').value,
+        aiBaseUrl: $('cfgAiBaseUrl').value,
+        aiApiKey: $('cfgAiApiKey').value,
+        clearAiApiKey: state.ai.clearKey
       });
       applySettings(settings);
       fillSettingsForm();
@@ -2344,6 +2730,9 @@
     renderTenorGrid();
     renderMiChips();
     renderMiGrid();
+    renderAiChips();
+    renderAiPicked();
+    renderAiEngineBar();
   }
 
   function syncServerLanguage() {
@@ -2438,6 +2827,7 @@
     });
     on('progress', (p) => {
       if (state.build && p.id === state.build.id) setProgress(p.pct, stageLabel(p));
+      if (state.ai.id && p.id === state.ai.id) setAiProgress(p.pct, stageLabel(p));
       if (state.yt && p.id === state.yt.id) {
         // yt-dlp baja video y audio por separado: al 100 % todavía queda unirlos o convertirlos
         setYtProgress(p.pct, p.pct >= 100 ? t('yt.converting') : t('yt.downloading', { pct: Math.round(p.pct) }));

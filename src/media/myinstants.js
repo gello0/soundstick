@@ -107,6 +107,7 @@ export function normalizeMyinstantsItem(raw) {
 
   return {
     slug,
+    source: 'myinstants',
     name,
     color: normalizeHexColor(raw.color),
     soundUrl,

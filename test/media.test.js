@@ -22,6 +22,22 @@ import {
   normalizeMyinstantsPageUrl,
   parseMyinstantsHtml
 } from '../src/media/myinstants.js';
+import {
+  planStickerLocal,
+  planStickerWithAI,
+  scoreSoundCandidate,
+  scoreTenorCandidate
+} from '../src/media/ai.js';
+import {
+  extractTunaSoundId,
+  normalizeTunaItem,
+  normalizeTunaMediaUrl
+} from '../src/media/tuna.js';
+import {
+  extractWikimediaFileTitle,
+  normalizeWikimediaMediaUrl,
+  normalizeWikimediaPage
+} from '../src/media/wikimedia.js';
 
 test('media pipeline: video with audio -> animated 512x512 WebP + Opus 48kHz + EXIF sound-sha256', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soundstick-media-'));
@@ -309,4 +325,124 @@ test('myinstants: validates URLs, extracts slugs, and parses trending HTML & API
   assert.equal(parsed[0].slug, 'bruh-1');
   assert.equal(parsed[0].color, '#33cc66');
   assert.equal(parsed[0].soundUrl, 'https://www.myinstants.com/media/sounds/bruh.mp3');
+});
+
+test('ai: local semantic planner parses EN/ES prompts and scores candidates', async () => {
+  const dual = planStickerLocal('shocked cat with vine boom');
+  assert.equal(dual.tenorQuery, 'shocked cat');
+  assert.equal(dual.myinstantsQuery, 'vine boom');
+  assert.equal(dual.tenorType, 'stickers');
+  assert.equal(dual.emoji, '😱');
+
+  const esPrompt = planStickerLocal('hazme un gato triste con sonido de violin');
+  assert.ok(esPrompt.tenorQuery.includes('gato triste'));
+  assert.ok(esPrompt.myinstantsQuery.includes('violin'));
+
+  const sad = planStickerLocal('sad crying');
+  assert.equal(sad.myinstantsQuery, 'sad violin');
+  assert.equal(sad.emoji, '😢');
+
+  const animSticker = { id: '1', title: 'Shocked Cat', isSticker: true, isStatic: false, duration: 2.5, dims: [400, 400] };
+  const staticGif = { id: '2', title: 'Random', isSticker: false, isStatic: true, duration: 0, dims: [800, 200] };
+  assert.ok(scoreTenorCandidate(animSticker, 'shocked cat') > scoreTenorCandidate(staticGif, 'shocked cat'));
+
+  const exactSnd = { name: 'Vine Boom', slug: 'vine-boom' };
+  const noisySnd = { name: 'Random very long compilation meme audio clip', slug: 'random-clip' };
+  assert.ok(scoreSoundCandidate(exactSnd, 'vine boom') > scoreSoundCandidate(noisySnd, 'vine boom'));
+
+  const llmPlan = await planStickerWithAI(
+    'epic fail',
+    { aiProvider: 'gemini', aiApiKey: 'fake-key', aiModel: 'gemini-2.5-flash' },
+    async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      tenorQuery: 'epic fail',
+                      tenorFallback: 'fail',
+                      tenorType: 'stickers',
+                      myinstantsQuery: 'windows xp error',
+                      myinstantsFallback: 'oof',
+                      title: 'Epic Fail',
+                      emoji: '💀',
+                      syncMode: 'loop',
+                      fitMode: 'contain'
+                    })
+                  }
+                ]
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+  );
+  assert.equal(llmPlan.aiSource, 'gemini');
+  assert.equal(llmPlan.usedFallback, false);
+  assert.equal(llmPlan.plan.myinstantsQuery, 'windows xp error');
+
+  const fallbackPlan = await planStickerWithAI(
+    'bruh moment',
+    { aiProvider: 'openai', aiBaseUrl: 'https://example.invalid/v1', aiApiKey: 'bad' },
+    async () => new Response('fail', { status: 500 })
+  );
+  assert.equal(fallbackPlan.aiSource, 'local');
+  assert.equal(fallbackPlan.usedFallback, true);
+  assert.equal(fallbackPlan.plan.myinstantsQuery, 'bruh');
+});
+
+test('tuna & wikimedia: validates URLs, extracts IDs/titles, and normalizes items', () => {
+  assert.equal(
+    extractTunaSoundId('https://tuna.voicemod.net/sound/9ef725ef-23ad-48b1-ad9e-eac090ce84bd'),
+    '9ef725ef-23ad-48b1-ad9e-eac090ce84bd'
+  );
+  assert.equal(extractTunaSoundId('https://evil.example/sound/9ef725ef-23ad-48b1-ad9e-eac090ce84bd'), null);
+  assert.equal(
+    normalizeTunaMediaUrl('https://us-tuna-sounds-files.voicemod.net/abc.mp3'),
+    'https://us-tuna-sounds-files.voicemod.net/abc.mp3'
+  );
+  assert.equal(normalizeTunaMediaUrl('https://evil.voicemod.net.example/abc.mp3'), null);
+
+  const tunaItem = normalizeTunaItem({
+    id: '9ef725ef-23ad-48b1-ad9e-eac090ce84bd',
+    title: 'Vine Boom',
+    category: 'memes',
+    dmca: false,
+    properties: { duration: 1850 },
+    path: 'https://us-tuna-sounds-files.voicemod.net/boom.mp3'
+  });
+  assert.equal(tunaItem.source, 'tuna');
+  assert.equal(tunaItem.durationSec, 1.9);
+  assert.equal(tunaItem.fileName, 'vine-boom.mp3');
+  assert.equal(normalizeTunaItem({ id: 'x', dmca: true, path: 'https://us-tuna-sounds-files.voicemod.net/x.mp3' }), null);
+
+  assert.equal(
+    extractWikimediaFileTitle('https://commons.wikimedia.org/wiki/File:Meow_domestic_cat.ogg'),
+    'File:Meow domestic cat.ogg'
+  );
+  assert.equal(
+    normalizeWikimediaMediaUrl('https://upload.wikimedia.org/wikipedia/commons/0/0c/Meow.ogg?utm_source=x'),
+    'https://upload.wikimedia.org/wikipedia/commons/0/0c/Meow.ogg'
+  );
+  assert.equal(normalizeWikimediaMediaUrl('https://evil.example/wikipedia/commons/0/0c/Meow.ogg'), null);
+
+  const wmItem = normalizeWikimediaPage({
+    pageid: 123,
+    title: 'File:Meow_domestic_cat.ogg',
+    imageinfo: [
+      {
+        url: 'https://upload.wikimedia.org/wikipedia/commons/0/0c/Meow_domestic_cat.ogg?utm_source=test',
+        size: 20579,
+        duration: 1.15
+      }
+    ]
+  });
+  assert.equal(wmItem.source, 'wikimedia');
+  assert.equal(wmItem.name, 'Meow domestic cat');
+  assert.equal(wmItem.durationSec, 1.2);
+  assert.equal(wmItem.soundUrl, 'https://upload.wikimedia.org/wikipedia/commons/0/0c/Meow_domestic_cat.ogg');
 });

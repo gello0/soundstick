@@ -9,6 +9,7 @@ import {
   TMP_DIR,
   ensureDataDirs,
   loadSettings,
+  publicSettings,
   saveSettings
 } from '../config.js';
 import { checkFfmpeg, probeMedia } from '../media/ffmpeg.js';
@@ -21,6 +22,13 @@ import {
   normalizeMyinstantsPageUrl,
   searchMyinstants
 } from '../media/myinstants.js';
+import { downloadTunaMedia, normalizeTunaPageUrl, searchTuna } from '../media/tuna.js';
+import {
+  downloadWikimediaMedia,
+  normalizeWikimediaPageUrl,
+  searchWikimediaAudio
+} from '../media/wikimedia.js';
+import { findStickerAndSound, generateAiSticker, testAiConnection } from '../media/ai.js';
 import { tr } from '../i18n.js';
 
 const MIME = Object.freeze({
@@ -270,7 +278,15 @@ function serveStaticFile(res, pathname) {
   fs.createReadStream(resolved).pipe(res);
 }
 
-export function createRequestHandler({ whatsapp, library, tenorFetch = fetch, myinstantsFetch = fetch }) {
+export function createRequestHandler({
+  whatsapp,
+  library,
+  tenorFetch = fetch,
+  myinstantsFetch = fetch,
+  tunaFetch = fetch,
+  wikimediaFetch = fetch,
+  aiFetch = fetch
+}) {
   const sseClients = new Set();
   let cachedFfmpeg = null;
 
@@ -317,12 +333,15 @@ export function createRequestHandler({ whatsapp, library, tenorFetch = fetch, my
 
   // Progreso de construcción por SSE (el cliente envía su propio `progressId`)
   const BUILD_STAGES = Object.freeze({
+    'ai-plan': { pct: 6, es: 'Interpretando tu idea', en: 'Planning your idea' },
+    'ai-search': { pct: 12, es: 'Buscando sticker y sonido', en: 'Finding sticker and sound' },
+    'ai-download': { pct: 18, es: 'Descargando archivos', en: 'Downloading media' },
     upload: { pct: 5, es: 'Archivos recibidos', en: 'Files received' },
-    audio: { pct: 12, es: 'Codificando el audio', en: 'Encoding the audio' },
-    exif: { pct: 30, es: 'Preparando los metadatos', en: 'Preparing metadata' },
-    visual: { pct: 38, es: 'Generando la animación', en: 'Generating the animation' },
-    'visual-sample': { pct: 52, es: 'Ajustando calidad y peso', en: 'Balancing quality and size' },
-    'visual-encode': { pct: 66, es: 'Codificando la animación final', en: 'Encoding the final animation' },
+    audio: { pct: 24, es: 'Codificando el audio', en: 'Encoding the audio' },
+    exif: { pct: 34, es: 'Preparando los metadatos', en: 'Preparing metadata' },
+    visual: { pct: 42, es: 'Generando la animación', en: 'Generating the animation' },
+    'visual-sample': { pct: 54, es: 'Ajustando calidad y peso', en: 'Balancing quality and size' },
+    'visual-encode': { pct: 68, es: 'Codificando la animación final', en: 'Encoding the final animation' },
     verify: { pct: 92, es: 'Comprobando el resultado', en: 'Checking the result' },
     save: { pct: 97, es: 'Guardando en la biblioteca', en: 'Saving to the library' }
   });
@@ -393,19 +412,19 @@ export function createRequestHandler({ whatsapp, library, tenorFetch = fetch, my
         ytdlp: await getYtDlpInfo(),
         whatsapp: whatsapp.getStatus(),
         chats: whatsapp.getChats(),
-        settings: loadSettings(),
+        settings: publicSettings(loadSettings()),
         library: library.list()
       });
     }
 
     // -------- Ajustes --------
     if (method === 'GET' && pathname === '/api/settings') {
-      return sendJson(res, 200, { ok: true, settings: loadSettings() });
+      return sendJson(res, 200, { ok: true, settings: publicSettings(loadSettings()) });
     }
     if (method === 'POST' && pathname === '/api/settings') {
       const body = await readJsonBody(req);
       const settings = saveSettings(body);
-      return sendJson(res, 200, { ok: true, settings });
+      return sendJson(res, 200, { ok: true, settings: publicSettings(settings) });
     }
 
     // -------- WhatsApp --------
@@ -551,37 +570,133 @@ export function createRequestHandler({ whatsapp, library, tenorFetch = fetch, my
       return;
     }
 
-    // -------- Búsqueda e importación desde Myinstants --------
-    if (method === 'GET' && pathname === '/api/myinstants/search') {
+    // -------- Búsqueda e importación de sonidos (Myinstants / Voicemod Tuna / Wikimedia) --------
+    const audioProviders = {
+      myinstants: {
+        search: searchMyinstants,
+        download: downloadMyinstantsMedia,
+        normalizePage: normalizeMyinstantsPageUrl,
+        isDirectMedia: (u) => u.includes('/media/sounds/'),
+        fetchImpl: myinstantsFetch
+      },
+      tuna: {
+        search: searchTuna,
+        download: downloadTunaMedia,
+        normalizePage: normalizeTunaPageUrl,
+        isDirectMedia: () => false,
+        fetchImpl: tunaFetch
+      },
+      wikimedia: {
+        search: searchWikimediaAudio,
+        download: downloadWikimediaMedia,
+        normalizePage: normalizeWikimediaPageUrl,
+        isDirectMedia: () => false,
+        fetchImpl: wikimediaFetch
+      }
+    };
+
+    const audioSearchMatch = /^\/api\/(myinstants|tuna|wikimedia)\/search$/.exec(pathname);
+    if (method === 'GET' && audioSearchMatch) {
+      const provider = audioProviders[audioSearchMatch[1]];
       const q = url.searchParams.get('q') || '';
       const limit = Number(url.searchParams.get('limit') || 30);
-      const result = await searchMyinstants({ query: q, limit, fetchImpl: myinstantsFetch });
-      return sendJson(res, 200, { ok: true, ...result });
+      const result = await provider.search({ query: q, limit, fetchImpl: provider.fetchImpl });
+      return sendJson(res, 200, { ok: true, source: audioSearchMatch[1], ...result });
     }
 
-    if (method === 'POST' && pathname === '/api/myinstants/import') {
+    const audioImportMatch = /^\/api\/(myinstants|tuna|wikimedia)\/import$/.exec(pathname);
+    if (method === 'POST' && audioImportMatch) {
+      const provider = audioProviders[audioImportMatch[1]];
       const body = await readJsonBody(req);
       let soundUrl = typeof body.url === 'string' ? body.url.trim() : '';
       let soundTitle = typeof body.title === 'string' ? body.title.trim() : '';
 
-      const pageUrl = normalizeMyinstantsPageUrl(body.pageUrl || soundUrl);
-      if (pageUrl && !soundUrl.includes('/media/sounds/')) {
-        const resolved = await searchMyinstants({ query: pageUrl, limit: 1, fetchImpl: myinstantsFetch });
+      const pageUrl = provider.normalizePage(body.pageUrl || soundUrl);
+      if (pageUrl && !provider.isDirectMedia(soundUrl)) {
+        const resolved = await provider.search({ query: pageUrl, limit: 1, fetchImpl: provider.fetchImpl });
         const first = resolved.items[0];
         if (!first) {
-          throw httpError(404, tr('No se encontró ningún sonido en ese enlace de Myinstants.', 'No sound was found at that Myinstants link.'));
+          throw httpError(404, tr('No se encontró ningún sonido en ese enlace.', 'No sound was found at that link.'));
         }
         soundUrl = first.soundUrl;
         if (!soundTitle) soundTitle = first.name;
       }
 
       if (!soundUrl) {
-        throw httpError(400, tr('Falta la URL de Myinstants a importar.', 'Missing Myinstants URL to import.'));
+        throw httpError(400, tr('Falta la URL de audio a importar.', 'Missing audio URL to import.'));
       }
 
-      const media = await downloadMyinstantsMedia({ url: soundUrl, title: soundTitle, fetchImpl: myinstantsFetch });
+      const media = await provider.download({ url: soundUrl, title: soundTitle, fetchImpl: provider.fetchImpl });
       sendImportedMedia(res, media);
       return;
+    }
+
+    // -------- IA: buscar y crear stickers automáticamente --------
+    if (method === 'POST' && pathname === '/api/ai/test') {
+      const body = await readJsonBody(req);
+      const saved = loadSettings();
+      const testCfg = {
+        ...saved,
+        aiProvider: ['local', 'gemini', 'openai'].includes(body.aiProvider) ? body.aiProvider : saved.aiProvider,
+        aiModel: typeof body.aiModel === 'string' && body.aiModel.trim() ? body.aiModel.trim() : saved.aiModel,
+        aiBaseUrl: typeof body.aiBaseUrl === 'string' && body.aiBaseUrl.trim() ? body.aiBaseUrl.trim() : saved.aiBaseUrl,
+        aiApiKey: typeof body.aiApiKey === 'string' && body.aiApiKey.trim() ? body.aiApiKey.trim() : saved.aiApiKey
+      };
+      const result = await testAiConnection(testCfg, aiFetch);
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && pathname === '/api/ai/suggest') {
+      const body = await readJsonBody(req);
+      const result = await findStickerAndSound({
+        prompt: body.prompt,
+        settings: loadSettings(),
+        variant: Number(body.variant) || 0,
+        excludeVisualIds: Array.isArray(body.excludeVisualIds) ? body.excludeVisualIds : [],
+        excludeSoundSlugs: Array.isArray(body.excludeSoundSlugs) ? body.excludeSoundSlugs : [],
+        tenorFetch,
+        myinstantsFetch,
+        tunaFetch,
+        wikimediaFetch,
+        aiFetch
+      });
+      return sendJson(res, 200, { ok: true, ...result });
+    }
+
+    if (method === 'POST' && pathname === '/api/ai/generate') {
+      if (!(await getFfmpegInfo()).ok) {
+        throw httpError(501, tr('FFmpeg no está instalado.', 'FFmpeg is not installed.'));
+      }
+      const body = await readJsonBody(req);
+      const reportProgress = makeProgressReporter(body.progressId);
+      const result = await generateAiSticker({
+        prompt: body.prompt,
+        settings: loadSettings(),
+        library,
+        variant: Number(body.variant) || 0,
+        excludeVisualIds: Array.isArray(body.excludeVisualIds) ? body.excludeVisualIds : [],
+        excludeSoundSlugs: Array.isArray(body.excludeSoundSlugs) ? body.excludeSoundSlugs : [],
+        onProgress: reportProgress,
+        tenorFetch,
+        myinstantsFetch,
+        tunaFetch,
+        wikimediaFetch,
+        aiFetch
+      });
+      broadcast('library', library.list());
+      return sendJson(res, 200, {
+        ok: true,
+        prompt: result.prompt,
+        plan: result.plan,
+        aiSource: result.aiSource,
+        usedFallback: result.usedFallback,
+        llmError: result.llmError,
+        visual: result.visual,
+        sound: result.sound,
+        visualCandidates: result.visualCandidates,
+        soundCandidates: result.soundCandidates,
+        sticker: result.sticker
+      });
     }
 
     // -------- Construcción de Sticker con Audio --------

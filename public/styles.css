@@ -541,7 +541,34 @@ code {
   background: var(--sheet-2);
 }
 .yt-tool + .yt-tool { margin-top: 0; margin-bottom: 24px; }
-#ytTool { margin-top: -10px; }
+#aiTool { margin-top: -10px; border-color: color-mix(in srgb, var(--green) 38%, var(--line)); }
+.ai-tool summary .icon { color: var(--green); }
+.ai-prompt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ai-prompt-row input { flex: 1 1 220px; }
+.ai-picked {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--sheet);
+}
+.ai-picked-thumb { width: 44px; height: 44px; border-radius: 8px; object-fit: contain; flex: none; }
+.ai-picked-meta { display: flex; flex-direction: column; flex: 1 1 160px; min-width: 0; }
+.ai-picked-meta strong { font-size: 0.88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-picked-meta span { font-size: 0.78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-key-row { display: flex; align-items: center; gap: 6px; }
+.ai-key-row input { flex: 1; }
+.ai-engine-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+}
 .mi-tool { margin-bottom: 24px; }
 .yt-tool summary {
   display: flex;
@@ -661,15 +688,15 @@ code {
 .mi-pad:hover { filter: brightness(1.06); transform: translateY(-1px); }
 .mi-pad:active { transform: translateY(1px); box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.24); }
 .mi-pad .icon { width: 13px; height: 13px; }
+.mi-info { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .mi-name {
-  flex: 1;
-  min-width: 0;
   overflow: hidden;
   font-size: 0.85rem;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.mi-sub { font-size: 0.74rem; color: var(--ink-3); }
 .mi-use { flex: none; }
 
 .trim-controls { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
@@ -718,7 +745,9 @@ input[type='text'],
 input[type='number'],
 input[type='search'],
 input[type='url'],
-input[type='tel'] {
+input[type='tel'],
+input[type='password'],
+select {
   width: 100%;
   padding: 8px 10px;
   border: 1px solid var(--line-2);
@@ -729,7 +758,8 @@ input[type='tel'] {
   transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
 input::placeholder { color: var(--ink-3); }
-input:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
+input:focus,
+select:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
 input[type='range'] { width: 100%; accent-color: var(--green); }
 
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 0.86rem; }
